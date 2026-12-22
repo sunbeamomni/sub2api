@@ -408,3 +408,48 @@ func TestUpdateServiceAnchorsToForkRepoAndRejectsUpstreamDownloads(t *testing.T)
 	require.ErrorContains(t, validateDownloadURL("http://github.com/sunbeamomni/sub2api/releases/download/v0.2.33/a.tar.gz"), "only HTTPS")
 	require.ErrorContains(t, validateDownloadURL("https://evil.example.com/sub2api.tar.gz"), "untrusted host")
 }
+
+func TestCompareVersionsAndForkSuffixSupport(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"0.2.32-rc.1", "0.2.32", -1},
+		{"0.2.32-dev", "0.2.32", -1},
+		{"0.2.32", "0.2.32-a.0", -1},
+		{"0.2.32-a.0", "0.2.32-a.0", 0},
+		{"v0.2.32-a.0", "0.2.32-a.0", 0},
+		{"0.2.32-a.0", "0.2.32-a.1", -1},
+		{"0.2.32-a.2", "0.2.32-a.10", -1},
+		{"0.2.32-a.10", "0.2.33", -1},
+		{"0.2.32-a.10", "0.2.33-a.0", -1},
+		{"0.2.32-a.1", "0.2.32-a.0", 1},
+		{"0.2.32-a.0", "0.2.32", 1},
+	}
+	for _, tc := range cases {
+		require.Equal(t, tc.want, compareVersions(tc.a, tc.b), "compareVersions(%q, %q)", tc.a, tc.b)
+	}
+
+	// Verify official 0.2.32 sees 0.2.32-a.0 as an available update, and 0.2.32-a.2 sees 0.2.32-a.1 / 0.2.32-a.0 / 0.2.32 as rollback candidates.
+	gh := &updateServiceGitHubClientStub{
+		release: &GitHubRelease{TagName: "v0.2.32-a.0"},
+		recentReleases: []*GitHubRelease{
+			{TagName: "v0.2.32-a.2"},
+			{TagName: "v0.2.32-a.0"},
+			{TagName: "v0.2.32-a.1"},
+			{TagName: "v0.2.32"},
+			{TagName: "v0.2.31-a.0"},
+		},
+	}
+	info, err := NewUpdateService(&updateServiceCacheStub{}, gh, "0.2.32", "release").CheckUpdate(context.Background(), true)
+	require.NoError(t, err)
+	require.True(t, info.HasUpdate)
+	require.Equal(t, "0.2.32-a.0", info.LatestVersion)
+
+	versions, err := NewUpdateService(&updateServiceCacheStub{}, gh, "0.2.32-a.2", "release").ListRollbackVersions(context.Background())
+	require.NoError(t, err)
+	require.Len(t, versions, 3)
+	require.Equal(t, "0.2.32-a.1", versions[0].Version)
+	require.Equal(t, "0.2.32-a.0", versions[1].Version)
+	require.Equal(t, "0.2.32", versions[2].Version)
+}

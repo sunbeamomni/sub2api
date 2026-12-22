@@ -201,6 +201,22 @@ class ReleaseMatrixTest(unittest.TestCase):
                     self.assertIn('fixturehub/sub2api:9.8', log)
                     self.assertIn('ghcr.io/exampleowner/sub2api:9', log)
 
+    def test_fork_revision_suffix_version_is_published_as_stable_release(self):
+        release.VERSION_FILE.write_text('0.2.32-a.0\n')
+        with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs', 'GITHUB_REPOSITORY_OWNER': 'sunbeamomni'}), \
+                patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
+            release.plan(argparse.Namespace(ref='v0.2.32-a.0', dry_run=False, simple=False, allow_version_mismatch=False))
+        output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
+        self.assertEqual(output['version'], '0.2.32-a.0')
+        self.assertEqual(output['tag'], 'v0.2.32-a.0')
+        self.assertEqual(
+            release.archive_name('0.2.32-a.0', {'goos': 'linux', 'goarch': 'amd64'}),
+            'sub2api_0.2.32-a.0_linux_amd64.tar.gz',
+        )
+        for simple in (False, True):
+            release.generate_config(argparse.Namespace(mode='publish', simple=simple, output=f'pub-{simple}.yaml'))
+            data = yaml.safe_load(Path(f'pub-{simple}.yaml').read_text())
+            self.assertIs(data['release']['prerelease'], False)
 
 
 if __name__ == '__main__':

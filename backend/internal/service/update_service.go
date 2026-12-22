@@ -757,33 +757,116 @@ func (s *UpdateService) saveToCache(ctx context.Context, info *UpdateInfo) {
 	_ = s.cache.SetUpdateInfo(ctx, string(data), time.Duration(updateCacheTTL)*time.Second)
 }
 
-// compareVersions compares two semantic versions
+type parsedVersion struct {
+	core   [3]int
+	tier   int // -1 prerelease (-rc/-beta/-alpha/-dev), 0 plain upstream (X.Y.Z), +1 fork revision (-a.N)
+	suffix string
+}
+
+// compareVersions compares two semantic versions, including fork revision suffixes
+// such as "0.2.32-a.0" and "0.2.32-a.1".
+// Ordering for the same base X.Y.Z is: prerelease (-rc/-beta/-alpha/-dev) < plain X.Y.Z < fork revision (-a.0 < -a.1 < -a.10).
 func compareVersions(current, latest string) int {
-	currentParts := parseVersion(current)
-	latestParts := parseVersion(latest)
+	a := parseVersion(current)
+	b := parseVersion(latest)
 
 	for i := 0; i < 3; i++ {
-		if currentParts[i] < latestParts[i] {
+		if a.core[i] < b.core[i] {
 			return -1
 		}
-		if currentParts[i] > latestParts[i] {
+		if a.core[i] > b.core[i] {
 			return 1
 		}
 	}
-	return 0
+
+	if a.tier < b.tier {
+		return -1
+	}
+	if a.tier > b.tier {
+		return 1
+	}
+	if a.suffix == b.suffix {
+		return 0
+	}
+	return compareVersionSuffix(a.suffix, b.suffix)
 }
 
-func parseVersion(v string) [3]int {
-	v = strings.TrimPrefix(v, "v")
+func parseVersion(v string) parsedVersion {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	var suffix string
 	if idx := strings.IndexByte(v, '-'); idx != -1 {
+		suffix = v[idx+1:]
 		v = v[:idx]
 	}
 	parts := strings.Split(v, ".")
-	result := [3]int{0, 0, 0}
+	var core [3]int
 	for i := 0; i < len(parts) && i < 3; i++ {
 		if parsed, err := strconv.Atoi(parts[i]); err == nil {
-			result[i] = parsed
+			core[i] = parsed
 		}
 	}
-	return result
+	return parsedVersion{
+		core:   core,
+		tier:   classifyVersionSuffixTier(suffix),
+		suffix: suffix,
+	}
+}
+
+func classifyVersionSuffixTier(suffix string) int {
+	if suffix == "" {
+		return 0
+	}
+	lower := strings.ToLower(suffix)
+	for _, prefix := range []string{"alpha", "beta", "rc", "dev", "pre", "snapshot", "nightly", "canary"} {
+		if lower == prefix {
+			return -1
+		}
+		if strings.HasPrefix(lower, prefix) {
+			next := lower[len(prefix)]
+			if next == '.' || next == '-' || (next >= '0' && next <= '9') {
+				return -1
+			}
+		}
+	}
+	return 1
+}
+
+func compareVersionSuffix(a, b string) int {
+	split := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return r == '.' || r == '-' })
+	}
+	aParts := split(a)
+	bParts := split(b)
+	n := len(aParts)
+	if len(bParts) < n {
+		n = len(bParts)
+	}
+	for i := 0; i < n; i++ {
+		aNum, aErr := strconv.Atoi(aParts[i])
+		bNum, bErr := strconv.Atoi(bParts[i])
+		if aErr == nil && bErr == nil {
+			if aNum < bNum {
+				return -1
+			}
+			if aNum > bNum {
+				return 1
+			}
+			continue
+		}
+		aLow := strings.ToLower(aParts[i])
+		bLow := strings.ToLower(bParts[i])
+		if aLow < bLow {
+			return -1
+		}
+		if aLow > bLow {
+			return 1
+		}
+	}
+	if len(aParts) < len(bParts) {
+		return -1
+	}
+	if len(aParts) > len(bParts) {
+		return 1
+	}
+	return 0
 }
