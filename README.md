@@ -10,8 +10,6 @@
 [![Redis](https://img.shields.io/badge/Redis-7+-DC382D.svg)](https://redis.io/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com/)
 
-<a href="https://trendshift.io/repositories/21823" target="_blank"><img src="https://trendshift.io/api/badge/repositories/21823" alt="Wei-Shaw%2Fsub2api | Trendshift" width="250" height="55"/></a>
-
 **AI API Gateway Platform for Subscription Quota Distribution**
 
 English | [中文](README_CN.md) | [日本語](README_JA.md)
@@ -251,7 +249,7 @@ One-click installation script that downloads pre-built binaries from GitHub Rele
 #### Installation Steps
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash
 ```
 
 The script will:
@@ -301,7 +299,7 @@ sudo journalctl -u sub2api -f
 sudo systemctl restart sub2api
 
 # Uninstall
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install.sh | sudo bash -s -- uninstall -y
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash -s -- uninstall -y
 ```
 
 ---
@@ -324,7 +322,7 @@ Use the automated deployment script for easy setup:
 mkdir -p sub2api-deploy && cd sub2api-deploy
 
 # Download and run deployment preparation script
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/docker-deploy.sh | bash
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/docker-deploy.sh | bash
 
 # Start services
 docker compose up -d
@@ -346,7 +344,7 @@ If you prefer manual setup:
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api/deploy
 
 # 2. Copy environment configuration
@@ -478,7 +476,7 @@ rm -rf data/ postgres_data/ redis_data/
 Apple-silicon Macs running macOS 26 can run the full Sub2API, PostgreSQL, and Redis stack with Apple `container` 1.1.0 or newer:
 
 ```bash
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api/deploy
 ./apple-container.sh init
 ./apple-container.sh up
@@ -486,6 +484,76 @@ cd sub2api/deploy
 ```
 
 This is an operator-managed local workflow; Docker Compose remains the recommended production path. See [deploy/APPLE_CONTAINER.md](deploy/APPLE_CONTAINER.md) for lifecycle commands, persistence, upgrades, and runtime limitations.
+
+---
+
+### Migrating from Official `Wei-Shaw/sub2api` (Zero Data Loss)
+
+If you already deployed Sub2API with the official `Wei-Shaw/sub2api` scripts or Docker Compose, you can switch in place **without reinstalling or losing any database records, config files, users, accounts, or keys**:
+
+> ⚠️ **Data Safety Reminders**:
+> - **Do NOT** run `install.sh uninstall` or `docker compose down -v`.
+> - **Do NOT** re-run `docker-deploy.sh` and overwrite your existing `.env` (overwriting `.env` regenerates `POSTGRES_PASSWORD`, `JWT_SECRET`, and `TOTP_ENCRYPTION_KEY`, breaking database authentication, sessions, and 2FA).
+> - After switching, in-app **Check for Updates / One-Click Update / Rollback** automatically anchors to `sunbeamomni/sub2api` (invalidating any stale upstream update cache) so it will never update back to upstream.
+
+#### 1. Migrating from Official `install.sh` (systemd binary)
+
+Run this repository's `install.sh` with the `upgrade` subcommand. It replaces only `/opt/sub2api/sub2api` (backing up the previous binary to `/opt/sub2api/sub2api.backup`), leaves `/opt/sub2api/config.yaml`, `/etc/sub2api`, PostgreSQL, Redis, and systemd environment settings untouched, and uses zero-downtime reload when supported (even if upstream and this fork share the same version number):
+
+```bash
+# 1. (Recommended) Back up configuration and PostgreSQL
+sudo cp -a /opt/sub2api/config.yaml /opt/sub2api/config.yaml.bak 2>/dev/null || true
+sudo cp -a /etc/sub2api /etc/sub2api.bak 2>/dev/null || true
+# If PostgreSQL runs locally:
+# sudo -u postgres pg_dump sub2api > ~/sub2api-before-migrate.sql
+
+# 2. Switch in place to the latest release of this repository
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash -s -- upgrade
+
+# 3. Verify service health and version
+sudo systemctl status sub2api
+/opt/sub2api/sub2api --version
+sudo journalctl -u sub2api -n 50 --no-pager
+```
+
+> To restore the previous binary if needed: `sudo cp /opt/sub2api/sub2api.backup /opt/sub2api/sub2api && sudo chown sub2api:sub2api /opt/sub2api/sub2api && sudo systemctl restart sub2api` (note that DB migrations are forward-only; restore the SQL dump if new migrations ran).
+
+#### 2. Migrating from Official `docker-deploy.sh` / Docker Compose
+
+Keep your existing `.env` and all local data directories / named volumes untouched. Update only the `sub2api` image in `docker-compose.yml` to `ghcr.io/sunbeamomni/sub2api:latest` and recreate only the `sub2api` container:
+
+```bash
+# 1. Enter your existing deployment directory (containing docker-compose.yml and .env)
+cd /path/to/sub2api-deploy
+
+# 2. (Recommended) Back up compose file, .env, and PostgreSQL
+cp docker-compose.yml docker-compose.yml.bak
+cp .env .env.bak
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > sub2api-before-migrate.sql
+
+# 3. Replace only the sub2api image line (do NOT overwrite .env)
+sed -i -E 's|^([[:space:]]*image:[[:space:]]*)(ghcr\.io/)?[Ww]ei-?[Ss]haw/sub2api(:[^[:space:]]*)?$|\1ghcr.io/sunbeamomni/sub2api:latest|' docker-compose.yml
+grep 'image:' docker-compose.yml
+
+# 4. Pull the new image and recreate only the sub2api container (postgres & redis stay intact)
+docker compose pull sub2api
+docker compose up -d sub2api
+
+# 5. Check startup logs
+docker compose logs -f sub2api
+```
+
+> If you originally used `docker-compose.local.yml` or `docker-compose.standalone.yml`, substitute that filename and pass `-f <file>` to `docker compose`.
+
+#### 3. Migrating from Official Apple `container` (macOS)
+
+Keep your existing `deploy/.env` and volumes intact. Update `APPLE_CONTAINER_SUB2API_IMAGE=ghcr.io/sunbeamomni/sub2api:latest` in `deploy/.env`, then run:
+
+```bash
+./apple-container.sh pull
+./apple-container.sh up
+./apple-container.sh status
+```
 
 ---
 
@@ -504,7 +572,7 @@ Build and run from source code for development or customization.
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api
 
 # 2. Install pnpm (if not already installed)
@@ -938,11 +1006,11 @@ sub2api/
 
 ## Star History
 
-<a href="https://star-history.dera.page/#Wei-Shaw/sub2api&Date">
+<a href="https://star-history.dera.page/#sunbeamomni/sub2api&Date">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=Wei-Shaw/sub2api&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=Wei-Shaw/sub2api&type=Date" />
-   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=Wei-Shaw/sub2api&type=Date" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=sunbeamomni/sub2api&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=sunbeamomni/sub2api&type=Date" />
+   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=sunbeamomni/sub2api&type=Date" />
  </picture>
 </a>
 

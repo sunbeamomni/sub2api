@@ -3,6 +3,7 @@ package dto
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -631,4 +632,53 @@ func ParseCustomEndpoints(raw string) []CustomEndpoint {
 		return []CustomEndpoint{}
 	}
 	return items
+}
+
+// TrafficAuditSettings represents enterprise gateway traffic audit settings
+// along with read-only storage status for the current node.
+type TrafficAuditSettings struct {
+	Enabled        bool   `json:"enabled"`
+	RetentionDays  int    `json:"retention_days"`
+	MaxFileSizeMB  int    `json:"max_file_size_mb"`
+	MaxTotalSizeGB int    `json:"max_total_size_gb"`
+	Available      bool   `json:"available"`
+	AuditDir       string `json:"audit_dir"`
+	Node           string `json:"node"`
+	FileCount      int    `json:"file_count"`
+	TotalSize      int64  `json:"total_size"`
+}
+
+// ServerLogSettings represents automatic server log file cleanup settings.
+type ServerLogSettings struct {
+	RetentionDays  int `json:"retention_days"`
+	MaxTotalSizeGB int `json:"max_total_size_gb"`
+}
+
+// ServerLogFileInfo describes one server log file on disk.
+type ServerLogFileInfo struct {
+	Name    string    `json:"name"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"mod_time"`
+	Active  bool      `json:"active"`
+}
+
+// ServerLogFilesResponse summarizes server log files in the log directory.
+type ServerLogFilesResponse struct {
+	LogDir             string              `json:"log_dir"`
+	Enabled            bool                `json:"enabled"`
+	FileCount          int                 `json:"file_count"`
+	TotalSize          int64               `json:"total_size"`
+	OldestTime         *time.Time          `json:"oldest_time,omitempty"`
+	NewestTime         *time.Time          `json:"newest_time,omitempty"`
+	RotationMaxSizeMB  int                 `json:"rotation_max_size_mb"`
+	RotationMaxBackups int                 `json:"rotation_max_backups"`
+	RotationMaxAgeDays int                 `json:"rotation_max_age_days"`
+	Files              []ServerLogFileInfo `json:"files"`
+}
+
+// ServerLogCleanupResult summarizes a manual server log file cleanup run.
+type ServerLogCleanupResult struct {
+	DeletedCount int      `json:"deleted_count"`
+	FreedBytes   int64    `json:"freed_bytes"`
+	FailedFiles  []string `json:"failed_files"`
 }

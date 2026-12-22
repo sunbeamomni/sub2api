@@ -413,7 +413,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError) {
 				return
 			}
-			setOpsSelectedAccount(c, account.ID, account.Platform)
+			setOpsSelectedAccountMeta(c, account)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
 			if account.IsInterceptWarmupEnabled() {
@@ -841,7 +841,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 				}
 			}
-			setOpsSelectedAccount(c, account.ID, account.Platform)
+			setOpsSelectedAccountMeta(c, account)
 
 			// [DEBUG-STICKY] 打印账号选择结果
 			reqLog.Info("sticky.account_selected",
@@ -2588,7 +2588,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		}
 		excludedAccountIDs[account.ID] = struct{}{}
 	}
-	setOpsSelectedAccount(c, account.ID, account.Platform)
+	setOpsSelectedAccountMeta(c, account)
 
 	// 转发请求（不记录使用量）
 	if err := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq); err != nil {

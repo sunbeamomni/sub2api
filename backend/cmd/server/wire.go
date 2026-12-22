@@ -151,6 +151,7 @@ func provideCleanup(
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
+	logMaintenance *service.LogMaintenanceService,
 ) func() {
 	return provideAppLifecycle(
 		entClient,
@@ -205,6 +206,7 @@ func provideCleanup(
 		openAIAutoReset,
 		promptAudit,
 		pluginManager,
+		logMaintenance,
 	).Cleanup
 }
 
@@ -261,6 +263,7 @@ func provideAppLifecycle(
 	openAIAutoReset *service.OpenAIQuotaAutoResetService,
 	promptAudit *securityaudit.PromptService,
 	pluginManager *service.PluginManager,
+	logMaintenance *service.LogMaintenanceService,
 ) *AppLifecycle {
 	type cleanupStep struct {
 		name string
@@ -422,6 +425,12 @@ func provideAppLifecycle(
 		{"OpenCodeGoUsageService", func() error {
 			if opencodeGoUsage != nil {
 				opencodeGoUsage.Stop()
+			}
+			return nil
+		}},
+		{"LogMaintenanceBackground", func() error {
+			if logMaintenance != nil {
+				logMaintenance.StopBackground()
 			}
 			return nil
 		}},
@@ -604,6 +613,12 @@ func provideAppLifecycle(
 				{"UserPlatformQuotaUsageFlusher", func() error {
 					if quotaFlusher != nil {
 						quotaFlusher.Stop()
+					}
+					return nil
+				}},
+				{"LogMaintenanceService", func() error {
+					if logMaintenance != nil {
+						logMaintenance.Close()
 					}
 					return nil
 				}},

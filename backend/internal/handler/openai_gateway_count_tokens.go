@@ -129,7 +129,7 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	if rejectSelectedAccountIfModerated(c, account.ID, nil, h.openAISecurityAuditError) {
 		return
 	}
-	setOpsSelectedAccount(c, account.ID, account.Platform)
+	setOpsSelectedAccountMeta(c, account)
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		attemptMapping := h.gatewayService.CompositePoolAttemptChannelMapping(
 			compositePoolAttemptContext(c.Request.Context(), account), apiKey.GroupID, reqModel)
@@ -319,7 +319,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	if rejectSelectedAccountIfModerated(c, account.ID, nil, h.anthropicSecurityAuditError) {
 		return
 	}
-	setOpsSelectedAccount(c, account.ID, account.Platform)
+	setOpsSelectedAccountMeta(c, account)
 	attemptMapping := channelMapping
 	if compositePoolAttemptPolicyApplies(c, apiKey) {
 		attemptMapping = h.gatewayService.CompositePoolAttemptChannelMapping(

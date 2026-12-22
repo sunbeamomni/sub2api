@@ -309,6 +309,10 @@ const (
 	// 面板 API 限流设置（JSON：PanelRateLimitSettings）
 	SettingKeyPanelRateLimitSettings = "panel_rate_limit_settings"
 
+	// 企业级流量审计与服务端日志自动清理设置
+	SettingKeyTrafficAuditSettings = "traffic_audit_settings"
+	SettingKeyServerLogSettings    = "server_log_settings"
+
 	// 操作审计日志设置
 	SettingKeyAuditLogRetentionDays = "audit_log_retention_days" // 审计日志保留天数（<=0 永久保留），默认 180
 

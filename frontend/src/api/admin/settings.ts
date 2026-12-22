@@ -1638,6 +1638,110 @@ export async function resetWebSearchUsage(payload: {
   );
 }
 
+// --- Traffic Audit & Server Log Management ---
+
+export interface TrafficAuditSettings {
+  enabled: boolean;
+  retention_days: number;
+  max_file_size_mb: number;
+  max_total_size_gb: number;
+  available: boolean;
+  audit_dir: string;
+  node: string;
+  file_count: number;
+  total_size: number;
+}
+
+export interface UpdateTrafficAuditSettingsRequest {
+  enabled: boolean;
+  retention_days: number;
+  max_file_size_mb: number;
+  max_total_size_gb: number;
+}
+
+export interface ServerLogSettings {
+  retention_days: number;
+  max_total_size_gb: number;
+}
+
+export interface ServerLogFileInfo {
+  name: string;
+  size: number;
+  mod_time: string;
+  active: boolean;
+}
+
+export interface ServerLogFilesResponse {
+  log_dir: string;
+  enabled: boolean;
+  file_count: number;
+  total_size: number;
+  oldest_time?: string;
+  newest_time?: string;
+  rotation_max_size_mb: number;
+  rotation_max_backups: number;
+  rotation_max_age_days: number;
+  files: ServerLogFileInfo[];
+}
+
+export interface ServerLogCleanupResult {
+  deleted_count: number;
+  freed_bytes: number;
+  failed_files: string[];
+}
+
+export async function getTrafficAuditSettings(): Promise<TrafficAuditSettings> {
+  const { data } = await apiClient.get<TrafficAuditSettings>(
+    "/admin/settings/traffic-audit",
+  );
+  return data;
+}
+
+export async function updateTrafficAuditSettings(
+  payload: UpdateTrafficAuditSettingsRequest,
+): Promise<TrafficAuditSettings> {
+  const { data } = await apiClient.put<TrafficAuditSettings>(
+    "/admin/settings/traffic-audit",
+    payload,
+  );
+  return data;
+}
+
+export async function getServerLogSettings(): Promise<ServerLogSettings> {
+  const { data } = await apiClient.get<ServerLogSettings>(
+    "/admin/settings/server-log",
+  );
+  return data;
+}
+
+export async function updateServerLogSettings(
+  payload: ServerLogSettings,
+): Promise<ServerLogSettings> {
+  const { data } = await apiClient.put<ServerLogSettings>(
+    "/admin/settings/server-log",
+    payload,
+  );
+  return data;
+}
+
+export async function getServerLogFiles(): Promise<ServerLogFilesResponse> {
+  const { data } = await apiClient.get<ServerLogFilesResponse>(
+    "/admin/settings/server-log/files",
+  );
+  return data;
+}
+
+export async function cleanupServerLogFiles(payload: {
+  mode: "by_count" | "by_days";
+  value: number;
+}): Promise<ServerLogCleanupResult> {
+  const { data } = await apiClient.post<ServerLogCleanupResult>(
+    "/admin/settings/server-log/cleanup",
+    payload,
+  );
+  return data;
+}
+
 export const settingsAPI = {
   getSettings,
   updateSettings,
@@ -1669,6 +1773,12 @@ export const settingsAPI = {
   updateWebSearchEmulationConfig,
   testWebSearchEmulation,
   resetWebSearchUsage,
+  getTrafficAuditSettings,
+  updateTrafficAuditSettings,
+  getServerLogSettings,
+  updateServerLogSettings,
+  getServerLogFiles,
+  cleanupServerLogFiles,
 };
 
 export default settingsAPI;

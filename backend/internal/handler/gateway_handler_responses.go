@@ -357,7 +357,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				}
 			}
 		}
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		setOpsSelectedAccountMeta(c, account)
 
 		// 未配置 Gemini 兼容服务时，池请求整平台屏蔽 gemini 后重选，候选只剩 gemini 时终止，
 		// 避免 Gemini 凭据误入 generic Anthropic 链。

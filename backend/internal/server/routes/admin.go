@@ -617,6 +617,13 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		adminSettings.PUT("/web-search-emulation", h.Admin.Setting.UpdateWebSearchEmulationConfig)
 		adminSettings.POST("/web-search-emulation/test", h.Admin.Setting.TestWebSearchEmulation)
 		adminSettings.POST("/web-search-emulation/reset-usage", h.Admin.Setting.ResetWebSearchUsage)
+		// 企业级请求全流量审计与服务端日志管理
+		adminSettings.GET("/traffic-audit", h.Admin.Setting.GetTrafficAuditSettings)
+		adminSettings.PUT("/traffic-audit", h.Admin.Setting.UpdateTrafficAuditSettings)
+		adminSettings.GET("/server-log", h.Admin.Setting.GetServerLogSettings)
+		adminSettings.PUT("/server-log", h.Admin.Setting.UpdateServerLogSettings)
+		adminSettings.GET("/server-log/files", h.Admin.Setting.GetServerLogFiles)
+		adminSettings.POST("/server-log/cleanup", h.Admin.Setting.CleanupServerLogFiles)
 	}
 }
 

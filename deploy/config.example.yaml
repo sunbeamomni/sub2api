@@ -4,7 +4,7 @@
 # Copy this file to /etc/sub2api/config.yaml and modify as needed
 # 复制此文件到 /etc/sub2api/config.yaml 并根据需要修改
 #
-# Documentation / 文档: https://github.com/Wei-Shaw/sub2api
+# Documentation / 文档: https://github.com/sunbeamomni/sub2api
 
 # =============================================================================
 # Server Configuration
@@ -755,6 +755,15 @@ log:
     # Thereafter keep 1 out of N entries per second
     # 之后每 N 条保留 1 条
     thereafter: 100
+  traffic_audit:
+    # Optional custom directory for traffic audit JSONL/gzip files.
+    # Empty means <log_dir>/traffic-audit.
+    # 可选自定义流量审计文件目录；留空默认使用 <log_dir>/traffic-audit
+    dir: ""
+    # Optional node name stamped into traffic-audit-<node>-YYYYMMDDHH.jsonl.
+    # Empty defaults to the host's hostname.
+    # 可选节点名（写入文件名与审计记录）；留空默认取主机名
+    node: ""
 
 # Token refresh behavior
 # token 刷新行为控制

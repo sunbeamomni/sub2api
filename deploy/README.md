@@ -31,6 +31,48 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 
 ---
 
+## Migrating from Official `Wei-Shaw/sub2api` (Zero Data Loss)
+
+Existing official deployments can switch directly to `sunbeamomni/sub2api` without losing database records, `.env`, `config.yaml`, or volumes:
+
+> **Important:** Do **not** run `install.sh uninstall`, `docker compose down -v`, or re-run `docker-deploy.sh` to overwrite `.env` (which would regenerate `POSTGRES_PASSWORD`, `JWT_SECRET`, and `TOTP_ENCRYPTION_KEY`).
+
+### From Official `install.sh` (systemd)
+
+```bash
+# Optional backup
+sudo cp -a /opt/sub2api/config.yaml /opt/sub2api/config.yaml.bak 2>/dev/null || true
+sudo cp -a /etc/sub2api /etc/sub2api.bak 2>/dev/null || true
+
+# In-place switch (replaces only /opt/sub2api/sub2api and saves /opt/sub2api/sub2api.backup)
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash -s -- upgrade
+sudo systemctl status sub2api
+```
+
+### From Official `docker-deploy.sh` / Docker Compose
+
+```bash
+cd /path/to/sub2api-deploy
+cp docker-compose.yml docker-compose.yml.bak
+cp .env .env.bak
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > sub2api-before-migrate.sql
+
+# Replace only the sub2api image line
+sed -i -E 's|^([[:space:]]*image:[[:space:]]*)(ghcr\.io/)?[Ww]ei-?[Ss]haw/sub2api(:[^[:space:]]*)?$|\1ghcr.io/sunbeamomni/sub2api:latest|' docker-compose.yml
+grep 'image:' docker-compose.yml
+
+# Pull and recreate only the sub2api container (postgres, redis, .env, and volumes remain untouched)
+docker compose pull sub2api
+docker compose up -d sub2api
+docker compose logs -f sub2api
+```
+
+### From Official Apple `container` (macOS)
+
+Update `APPLE_CONTAINER_SUB2API_IMAGE=ghcr.io/sunbeamomni/sub2api:latest` in your existing `deploy/.env`, then run `./apple-container.sh pull && ./apple-container.sh up`.
+
+---
+
 ## Apple container Deployment
 
 Apple-silicon Macs running macOS 26 can run the complete Sub2API, PostgreSQL, and Redis stack with Apple `container` 1.1.0 or newer:
@@ -56,10 +98,10 @@ Use the automated preparation script for the easiest setup:
 
 ```bash
 # Download and run the preparation script
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/docker-deploy.sh | bash
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/docker-deploy.sh | bash
 
 # Or download first, then run
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/docker-deploy.sh -o docker-deploy.sh
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/docker-deploy.sh -o docker-deploy.sh
 chmod +x docker-deploy.sh
 ./docker-deploy.sh
 ```
@@ -92,7 +134,7 @@ If you prefer manual control:
 
 ```bash
 # Clone repository
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api/deploy
 
 # Configure environment
@@ -398,12 +440,12 @@ For production servers using systemd.
 ### One-Line Installation
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash
 ```
 
 ### Manual Installation
 
-1. Download the latest release from [GitHub Releases](https://github.com/Wei-Shaw/sub2api/releases)
+1. Download the latest release from [GitHub Releases](https://github.com/sunbeamomni/sub2api/releases)
 2. Extract and copy the binary to `/opt/sub2api/`
 3. Copy `sub2api.service` to `/etc/systemd/system/`
 4. Run:

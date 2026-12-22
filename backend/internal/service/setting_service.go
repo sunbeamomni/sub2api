@@ -145,6 +145,14 @@ type SettingService struct {
 	panelRateLimitCache atomic.Value
 	panelRateLimitSF    singleflight.Group
 
+	// trafficAuditSettingsCache 流量审计配置进程内缓存（*cachedTrafficAuditSettings）。
+	trafficAuditSettingsCache atomic.Value
+	trafficAuditSettingsSF    singleflight.Group
+
+	// serverLogSettingsCache 服务端日志自动清理配置进程内缓存（*cachedServerLogSettings）。
+	serverLogSettingsCache atomic.Value
+	serverLogSettingsSF    singleflight.Group
+
 	// registrationEmailBlacklistCache 精确邮箱黑名单进程内缓存（*registrationEmailBlacklistIndex，60s TTL）。
 	// 公开的注册与发码接口每次请求都会读取，禁止在热路径上直接访问 DB。
 	// registrationEmailBlacklistMu 串行化刷新时的「读 DB + 写缓存」与保存后的写缓存，

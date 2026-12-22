@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/trafficaudit"
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 )
 
@@ -965,8 +966,14 @@ func (m *PluginManager) RoundTripOpenAIOAuth(ctx context.Context, request *http.
 	if !route.runtime.beginRequest() {
 		return nil, true, errors.New("OpenAI OAuth 插件正在停止")
 	}
+	var accountID int64
+	if account != nil {
+		accountID = account.ID
+	}
+	auditCall := trafficaudit.BeginUpstream(ctx, request, accountID)
 	response, err := route.runtime.roundTrip(ctx, request, proxyURL, account)
 	if err != nil {
+		auditCall.Fail(trafficaudit.SanitizeErrorForLog(request, err))
 		route.runtime.finishRequest()
 		if route.runtime.client.Exited() {
 			if stateErr := m.markRuntimeUnavailable(route, err.Error()); stateErr != nil {
@@ -974,6 +981,11 @@ func (m *PluginManager) RoundTripOpenAIOAuth(ctx context.Context, request *http.
 			}
 		}
 		return nil, true, err
+	}
+	if response == nil {
+		auditCall.Fail("resp is nil")
+	} else {
+		auditCall.Respond(response)
 	}
 	return response, true, nil
 }

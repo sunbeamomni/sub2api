@@ -130,6 +130,36 @@ func CurrentLevel() string {
 	return atomicLevel.Level().String()
 }
 
+// LogFilePath returns the resolved active server log file path.
+func LogFilePath() string {
+	mu.RLock()
+	path := initOptions.Output.FilePath
+	mu.RUnlock()
+	if strings.TrimSpace(path) == "" {
+		return resolveLogFilePath("")
+	}
+	return path
+}
+
+// LogDir returns the directory containing server log files.
+func LogDir() string {
+	return filepath.Dir(LogFilePath())
+}
+
+// FileOutputEnabled reports whether file logging is currently enabled.
+func FileOutputEnabled() bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	return initOptions.Output.ToFile
+}
+
+// CurrentRotationOptions returns the active lumberjack rotation settings.
+func CurrentRotationOptions() RotationOptions {
+	mu.RLock()
+	defer mu.RUnlock()
+	return initOptions.Rotation
+}
+
 func SetSink(sink Sink) {
 	currentSink.Store(sinkState{sink: sink})
 }

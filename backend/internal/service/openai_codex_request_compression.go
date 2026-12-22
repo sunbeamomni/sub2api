@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/trafficaudit"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -80,7 +81,14 @@ func applyCodexRequestCompression(req *http.Request, account *Account) error {
 	if req.Body != nil {
 		_ = req.Body.Close()
 	}
-	req.Body = io.NopCloser(bytes.NewReader(compressed))
+	compressedBody := io.ReadCloser(io.NopCloser(bytes.NewReader(compressed)))
+	if trafficaudit.Active(req.Context()) {
+		compressedBody = &auditedCompressedRequestBody{
+			ReadCloser: compressedBody,
+			plain:      body,
+		}
+	}
+	req.Body = compressedBody
 	req.GetBody = func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(compressed)), nil
 	}
@@ -88,4 +96,13 @@ func applyCodexRequestCompression(req *http.Request, account *Account) error {
 	req.Header.Del("Content-Length")
 	req.Header.Set("Content-Encoding", codexRequestContentEncoding)
 	return nil
+}
+
+type auditedCompressedRequestBody struct {
+	io.ReadCloser
+	plain []byte
+}
+
+func (b *auditedCompressedRequestBody) TrafficAuditPlainBody() []byte {
+	return b.plain
 }

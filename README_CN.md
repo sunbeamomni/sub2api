@@ -10,8 +10,6 @@
 [![Redis](https://img.shields.io/badge/Redis-7+-DC382D.svg)](https://redis.io/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com/)
 
-<a href="https://trendshift.io/repositories/21823" target="_blank"><img src="https://trendshift.io/api/badge/repositories/21823" alt="Wei-Shaw%2Fsub2api | Trendshift" width="250" height="55"/></a>
-
 **AI API 网关平台 - 订阅配额分发管理**
 
 [English](README.md) | 中文 | [日本語](README_JA.md)
@@ -277,7 +275,7 @@ fast_mode = true
 #### 安装步骤
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash
 ```
 
 脚本会自动：
@@ -327,7 +325,7 @@ sudo journalctl -u sub2api -f
 sudo systemctl restart sub2api
 
 # 卸载
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install.sh | sudo bash -s -- uninstall -y
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash -s -- uninstall -y
 ```
 
 ---
@@ -350,7 +348,7 @@ curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install
 mkdir -p sub2api-deploy && cd sub2api-deploy
 
 # 下载并运行部署准备脚本
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/docker-deploy.sh | bash
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/docker-deploy.sh | bash
 
 # 启动服务
 docker compose up -d
@@ -372,7 +370,7 @@ docker compose logs -f sub2api
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api/deploy
 
 # 2. 复制环境配置文件
@@ -516,7 +514,7 @@ rm -rf data/ postgres_data/ redis_data/
 Apple 芯片 Mac 在 macOS 26 上可使用 Apple `container` 1.1.0 或更高版本运行完整的 Sub2API、PostgreSQL 和 Redis：
 
 ```bash
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api/deploy
 ./apple-container.sh init
 ./apple-container.sh up
@@ -524,6 +522,76 @@ cd sub2api/deploy
 ```
 
 该方式面向本地开发和人工运维，不提供持续重启监管；生产部署仍推荐 Docker Compose。生命周期命令、持久化、升级和运行时限制见 [deploy/APPLE_CONTAINER.md](deploy/APPLE_CONTAINER.md)。
+
+---
+
+### 从官方版（`Wei-Shaw/sub2api`）无损迁移
+
+如果服务器上已经通过官方脚本或 Docker Compose 部署了 Sub2API，**无需卸载重装，直接原地切换即可保留全部数据库、配置、用户、账号与密钥数据**：
+
+> ⚠️ **防丢数据注意事项**：
+> - **不要**执行 `install.sh uninstall`，**不要**执行 `docker compose down -v`。
+> - **不要**重复运行 `docker-deploy.sh` 并覆盖已有 `.env`（会重新生成 `POSTGRES_PASSWORD`、`JWT_SECRET`、`TOTP_ENCRYPTION_KEY`，导致数据库连接失败、登录态与 2FA 失效）。
+> - 切换完成后，管理后台的**检查更新 / 一键更新 / 版本回滚**会自动锚定本仓库 `sunbeamomni/sub2api`（并自动失效旧官版更新缓存），不会再更新回官方版。
+
+#### 1. 原通过官方 `install.sh`（systemd 二进制）部署
+
+直接运行本仓库脚本的 `upgrade` 子命令即可原地替换 `/opt/sub2api/sub2api` 二进制（自动将原二进制备份为 `/opt/sub2api/sub2api.backup`，不触碰配置、PostgreSQL、Redis 与 systemd 环境变量，支持零停机热重载；即使官版与本版版本号相同也会强制切换）：
+
+```bash
+# 1. （推荐）备份配置与数据库
+sudo cp -a /opt/sub2api/config.yaml /opt/sub2api/config.yaml.bak 2>/dev/null || true
+sudo cp -a /etc/sub2api /etc/sub2api.bak 2>/dev/null || true
+# 如使用本机 PostgreSQL，建议额外导出 SQL 备份：
+# sudo -u postgres pg_dump sub2api > ~/sub2api-before-migrate.sql
+
+# 2. 原地无损切换到本仓库最新版本
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash -s -- upgrade
+
+# 3. 检查服务状态与版本
+sudo systemctl status sub2api
+/opt/sub2api/sub2api --version
+sudo journalctl -u sub2api -n 50 --no-pager
+```
+
+> 如需临时切回原二进制，可直接恢复备份：`sudo cp /opt/sub2api/sub2api.backup /opt/sub2api/sub2api && sudo chown sub2api:sub2api /opt/sub2api/sub2api && sudo systemctl restart sub2api`（注意数据库迁移为单向操作，如已执行新迁移需配合 SQL 备份恢复）。
+
+#### 2. 原通过官方 `docker-deploy.sh` / Docker Compose 部署
+
+保留原部署目录中的 `.env` 与全部数据目录/数据卷不变，仅将 `docker-compose.yml` 中的镜像替换为 `ghcr.io/sunbeamomni/sub2api:latest` 并重建 `sub2api` 容器：
+
+```bash
+# 1. 进入原部署目录（包含 docker-compose.yml 和 .env）
+cd /path/to/sub2api-deploy
+
+# 2. （推荐）备份编排文件、.env 与 PostgreSQL 数据库
+cp docker-compose.yml docker-compose.yml.bak
+cp .env .env.bak
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > sub2api-before-migrate.sql
+
+# 3. 仅替换 sub2api 镜像地址（保留 .env 与所有卷挂载不变）
+sed -i -E 's|^([[:space:]]*image:[[:space:]]*)(ghcr\.io/)?[Ww]ei-?[Ss]haw/sub2api(:[^[:space:]]*)?$|\1ghcr.io/sunbeamomni/sub2api:latest|' docker-compose.yml
+grep 'image:' docker-compose.yml
+
+# 4. 拉取本仓库镜像并仅重建 sub2api 容器（postgres/redis 不受影响）
+docker compose pull sub2api
+docker compose up -d sub2api
+
+# 5. 查看日志确认启动正常
+docker compose logs -f sub2api
+```
+
+> 若此前使用的是 `docker-compose.local.yml` 或 `docker-compose.standalone.yml`，将上述命令中的 `docker-compose.yml` 替换为对应文件名并在 `docker compose` 命令后加上 `-f <文件名>` 即可。
+
+#### 3. 原通过官方 Apple `container`（macOS）部署
+
+保留原 `deploy/.env` 与数据卷不变，仅将 `.env` 中的 `APPLE_CONTAINER_SUB2API_IMAGE` 改为 `ghcr.io/sunbeamomni/sub2api:latest`，再执行：
+
+```bash
+./apple-container.sh pull
+./apple-container.sh up
+./apple-container.sh status
+```
 
 ---
 
@@ -542,7 +610,7 @@ cd sub2api/deploy
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api
 
 # 2. 安装 pnpm（如果还没有安装）
@@ -850,11 +918,11 @@ sub2api/
 
 ## Star History
 
-<a href="https://star-history.dera.page/#Wei-Shaw/sub2api&Date">
+<a href="https://star-history.dera.page/#sunbeamomni/sub2api&Date">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=Wei-Shaw/sub2api&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=Wei-Shaw/sub2api&type=Date" />
-   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=Wei-Shaw/sub2api&type=Date" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=sunbeamomni/sub2api&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=sunbeamomni/sub2api&type=Date" />
+   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=sunbeamomni/sub2api&type=Date" />
  </picture>
 </a>
 

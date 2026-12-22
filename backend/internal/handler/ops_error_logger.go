@@ -20,6 +20,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/trafficaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -475,16 +476,37 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform ...string) 
 	service.ClearActualOpenAIUpstreamEndpoint(c)
 	service.SetOpsLocalErrorType(c, "", "")
 	c.Set(opsAccountIDKey, accountID)
+	selectedPlatform := ""
+	if len(platform) > 0 {
+		selectedPlatform = strings.TrimSpace(platform[0])
+	}
+	trafficaudit.SetUpstreamMeta(c, trafficaudit.UpstreamMeta{
+		AccountID:       accountID,
+		AccountPlatform: selectedPlatform,
+	})
 	if c.Request != nil {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.AccountID, accountID)
-		if len(platform) > 0 {
-			p := strings.TrimSpace(platform[0])
-			if p != "" {
-				ctx = context.WithValue(ctx, ctxkey.Platform, p)
-			}
+		if selectedPlatform != "" {
+			ctx = context.WithValue(ctx, ctxkey.Platform, selectedPlatform)
 		}
 		c.Request = c.Request.WithContext(ctx)
 	}
+}
+
+// setOpsSelectedAccountMeta records both Ops selected-account context and full
+// traffic audit upstream account metadata (name, type, custom request ID header).
+func setOpsSelectedAccountMeta(c *gin.Context, account *service.Account) {
+	if c == nil || account == nil || account.ID <= 0 {
+		return
+	}
+	setOpsSelectedAccount(c, account.ID, account.Platform)
+	trafficaudit.SetUpstreamMeta(c, trafficaudit.UpstreamMeta{
+		AccountID:             account.ID,
+		AccountName:           account.Name,
+		AccountPlatform:       account.Platform,
+		AccountType:           account.Type,
+		CustomRequestIDHeader: service.UpstreamRequestIDHeaderName(account),
+	})
 }
 
 func markOpsRoutingCapacityLimited(c *gin.Context) {

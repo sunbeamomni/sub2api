@@ -252,7 +252,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai_chat_completions.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		_ = scheduleDecision
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		setOpsSelectedAccountMeta(c, account)
 
 		// composite 账号池请求的组 effort 策略在账号选定后按账号平台补齐；
 		// 放在槽位获取前，deny/over-limit 可直接终止而不占槽。

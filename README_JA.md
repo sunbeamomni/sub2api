@@ -10,8 +10,6 @@
 [![Redis](https://img.shields.io/badge/Redis-7+-DC382D.svg)](https://redis.io/)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg)](https://www.docker.com/)
 
-<a href="https://trendshift.io/repositories/21823" target="_blank"><img src="https://trendshift.io/api/badge/repositories/21823" alt="Wei-Shaw%2Fsub2api | Trendshift" width="250" height="55"/></a>
-
 **サブスクリプションクォータ配分のための AI API ゲートウェイプラットフォーム**
 
 [English](README.md) | [中文](README_CN.md) | 日本語
@@ -247,7 +245,7 @@ GitHub Releases からビルド済みバイナリをダウンロードするワ�
 #### インストール手順
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash
 ```
 
 スクリプトは以下を実行します:
@@ -297,7 +295,7 @@ sudo journalctl -u sub2api -f
 sudo systemctl restart sub2api
 
 # アンインストール
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/install.sh | sudo bash -s -- uninstall -y
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash -s -- uninstall -y
 ```
 
 ---
@@ -320,7 +318,7 @@ PostgreSQL と Redis のコンテナを含む Docker Compose でデプロイし�
 mkdir -p sub2api-deploy && cd sub2api-deploy
 
 # デプロイ準備スクリプトをダウンロードして実行
-curl -sSL https://raw.githubusercontent.com/Wei-Shaw/sub2api/main/deploy/docker-deploy.sh | bash
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/docker-deploy.sh | bash
 
 # サービスを起動
 docker compose up -d
@@ -342,7 +340,7 @@ docker compose logs -f sub2api
 
 ```bash
 # 1. リポジトリをクローン
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api/deploy
 
 # 2. 環境設定ファイルをコピー
@@ -474,7 +472,7 @@ rm -rf data/ postgres_data/ redis_data/
 Apple シリコン搭載 Mac と macOS 26 では、Apple `container` 1.1.0 以降を使用して Sub2API、PostgreSQL、Redis の完全なスタックを実行できます:
 
 ```bash
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api/deploy
 ./apple-container.sh init
 ./apple-container.sh up
@@ -482,6 +480,74 @@ cd sub2api/deploy
 ```
 
 これはローカル開発および手動運用向けです。本番環境では引き続き Docker Compose を推奨します。ライフサイクル、永続化、アップグレード、制限については [deploy/APPLE_CONTAINER.md](deploy/APPLE_CONTAINER.md) を参照してください。
+
+---
+
+### 公式版（`Wei-Shaw/sub2api`）からの無停止・データ保持移行
+
+公式の `Wei-Shaw/sub2api` スクリプトまたは Docker Compose で既にデプロイ済みの場合、**アンインストールや再構築は不要です。データベース・設定・ユーザー・アカウント・API キーをすべて保持したまま切り替えできます**。
+
+> ⚠️ **データ保護の注意点**:
+> - `install.sh uninstall` や `docker compose down -v` は**絶対に実行しないでください**。
+> - `docker-deploy.sh` を再実行して既存の `.env` を上書きしないでください（`POSTGRES_PASSWORD`・`JWT_SECRET`・`TOTP_ENCRYPTION_KEY` が再生成され、DB 接続・ログインセッション・2FA が壊れます）。
+> - 切り替え後、管理画面の**アップデート確認 / ワンクリック更新 / ロールバック**は自動的に本リポジトリ `sunbeamomni/sub2api` に固定され（旧公式キャッシュも自動無効化）、公式版に戻ることはありません。
+
+#### 1. 公式 `install.sh`（systemd バイナリ）からの移行
+
+本リポジトリの `install.sh` を `upgrade` サブコマンドで実行すると、`/opt/sub2api/sub2api` のみを差し替えます（既存バイナリは `/opt/sub2api/sub2api.backup` に自動退避）。設定ファイル・PostgreSQL・Redis・systemd 環境変数は一切変更されず、対応環境ではゼロダウンタイムでリロードされます（公式版と同じバージョン番号でも強制的に本リポジトリ版へ切り替わります）:
+
+```bash
+# 1. （推奨）設定と PostgreSQL のバックアップ
+sudo cp -a /opt/sub2api/config.yaml /opt/sub2api/config.yaml.bak 2>/dev/null || true
+sudo cp -a /etc/sub2api /etc/sub2api.bak 2>/dev/null || true
+# ローカル PostgreSQL を利用している場合:
+# sudo -u postgres pg_dump sub2api > ~/sub2api-before-migrate.sql
+
+# 2. 本リポジトリの最新版へそのまま切り替え
+curl -sSL https://raw.githubusercontent.com/sunbeamomni/sub2api/main/deploy/install.sh | sudo bash -s -- upgrade
+
+# 3. 稼働状態とバージョンを確認
+sudo systemctl status sub2api
+/opt/sub2api/sub2api --version
+sudo journalctl -u sub2api -n 50 --no-pager
+```
+
+#### 2. 公式 `docker-deploy.sh` / Docker Compose からの移行
+
+既存の `.env` とデータディレクトリ / ボリュームをそのまま保持し、`docker-compose.yml` の `sub2api` イメージのみを `ghcr.io/sunbeamomni/sub2api:latest` に変更して `sub2api` コンテナだけを再作成します:
+
+```bash
+# 1. 既存のデプロイディレクトリへ移動（docker-compose.yml と .env がある場所）
+cd /path/to/sub2api-deploy
+
+# 2. （推奨）Compose ファイル・.env・PostgreSQL をバックアップ
+cp docker-compose.yml docker-compose.yml.bak
+cp .env .env.bak
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > sub2api-before-migrate.sql
+
+# 3. sub2api のイメージ行のみを書き換え（.env は上書きしない）
+sed -i -E 's|^([[:space:]]*image:[[:space:]]*)(ghcr\.io/)?[Ww]ei-?[Ss]haw/sub2api(:[^[:space:]]*)?$|\1ghcr.io/sunbeamomni/sub2api:latest|' docker-compose.yml
+grep 'image:' docker-compose.yml
+
+# 4. 新イメージを取得し sub2api コンテナのみ再作成（postgres / redis とデータは保持）
+docker compose pull sub2api
+docker compose up -d sub2api
+
+# 5. ログで正常起動を確認
+docker compose logs -f sub2api
+```
+
+> `docker-compose.local.yml` や `docker-compose.standalone.yml` を使用している場合は、該当ファイル名に読み替えて `-f <ファイル名>` を指定してください。
+
+#### 3. 公式 Apple `container`（macOS）からの移行
+
+既存の `deploy/.env` とボリュームを保持したまま、`deploy/.env` の `APPLE_CONTAINER_SUB2API_IMAGE` を `ghcr.io/sunbeamomni/sub2api:latest` に変更して以下を実行します:
+
+```bash
+./apple-container.sh pull
+./apple-container.sh up
+./apple-container.sh status
+```
 
 ---
 
@@ -500,7 +566,7 @@ cd sub2api/deploy
 
 ```bash
 # 1. リポジトリをクローン
-git clone https://github.com/Wei-Shaw/sub2api.git
+git clone https://github.com/sunbeamomni/sub2api.git
 cd sub2api
 
 # 2. pnpm をインストール（未インストールの場合）
@@ -733,11 +799,11 @@ sub2api/
 
 ## スター履歴
 
-<a href="https://star-history.dera.page/#Wei-Shaw/sub2api&Date">
+<a href="https://star-history.dera.page/#sunbeamomni/sub2api&Date">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=Wei-Shaw/sub2api&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=Wei-Shaw/sub2api&type=Date" />
-   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=Wei-Shaw/sub2api&type=Date" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://star-history.dera.page/svg?repos=sunbeamomni/sub2api&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://star-history.dera.page/svg?repos=sunbeamomni/sub2api&type=Date" />
+   <img alt="Star History Chart" src="https://star-history.dera.page/svg?repos=sunbeamomni/sub2api&type=Date" />
  </picture>
 </a>
 

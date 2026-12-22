@@ -7,7 +7,7 @@
 | 项目 | 说明 |
 |------|------|
 | **上游仓库** | Wei-Shaw/sub2api |
-| **Fork 仓库** | bayma888/sub2api-bmai |
+| **本仓库（Fork）** | sunbeamomni/sub2api |
 | **技术栈** | Go 后端 (Ent ORM + Gin) + Vue3 前端 (pnpm) |
 | **数据库** | PostgreSQL 16 + Redis |
 | **包管理** | 后端: go modules, 前端: **pnpm**（不是 npm） |
@@ -49,7 +49,8 @@ npm install -g pnpm
 |----------|----------|----------|
 | **backend-ci.yml** | push, pull_request | 单元测试 + 集成测试 + golangci-lint v2.13 |
 | **security-scan.yml** | push, pull_request, 每周一 | govulncheck + gosec + pnpm audit |
-| **release.yml** | tag `v*` | 构建发布（PR 不触发） |
+| **release.yml** | tag `v*` | 构建发布（PR 不触发，默认推送 `ghcr.io/sunbeamomni/sub2api`） |
+| **sync-upstream.yml** | 每日定时 / 手动 | 从上游 `Wei-Shaw/sub2api:main` 拉取增量提交并创建/更新同步 PR（绝不同步上游 tag；可选配置 `SYNC_UPSTREAM_TOKEN` 以支持自动触发 CI 及 workflow 变更） |
 
 ### CI 要求
 
@@ -340,6 +341,7 @@ sub2api-bmai/
 
 ## 七、参考资源
 
+- [本仓库](https://github.com/sunbeamomni/sub2api)
 - [上游仓库](https://github.com/Wei-Shaw/sub2api)
 - [Ent 文档](https://entgo.io/docs/getting-started)
 - [Vue3 文档](https://vuejs.org/)

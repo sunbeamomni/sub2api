@@ -192,15 +192,23 @@ type PluginConfig struct {
 }
 
 type LogConfig struct {
-	Level           string            `mapstructure:"level"`
-	Format          string            `mapstructure:"format"`
-	ServiceName     string            `mapstructure:"service_name"`
-	Environment     string            `mapstructure:"env"`
-	Caller          bool              `mapstructure:"caller"`
-	StacktraceLevel string            `mapstructure:"stacktrace_level"`
-	Output          LogOutputConfig   `mapstructure:"output"`
-	Rotation        LogRotationConfig `mapstructure:"rotation"`
-	Sampling        LogSamplingConfig `mapstructure:"sampling"`
+	Level           string                `mapstructure:"level"`
+	Format          string                `mapstructure:"format"`
+	ServiceName     string                `mapstructure:"service_name"`
+	Environment     string                `mapstructure:"env"`
+	Caller          bool                  `mapstructure:"caller"`
+	StacktraceLevel string                `mapstructure:"stacktrace_level"`
+	Output          LogOutputConfig       `mapstructure:"output"`
+	Rotation        LogRotationConfig     `mapstructure:"rotation"`
+	Sampling        LogSamplingConfig     `mapstructure:"sampling"`
+	TrafficAudit    LogTrafficAuditConfig `mapstructure:"traffic_audit"`
+}
+
+// LogTrafficAuditConfig holds optional static deployment overrides for traffic
+// audit storage. Runtime toggles and retention/size policies live in DB settings.
+type LogTrafficAuditConfig struct {
+	Dir  string `mapstructure:"dir"`  // Defaults to <log_dir>/traffic-audit
+	Node string `mapstructure:"node"` // Defaults to os.Hostname()
 }
 
 type LogOutputConfig struct {
@@ -2087,6 +2095,8 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	cfg.Log.Environment = strings.TrimSpace(cfg.Log.Environment)
 	cfg.Log.StacktraceLevel = strings.ToLower(strings.TrimSpace(cfg.Log.StacktraceLevel))
 	cfg.Log.Output.FilePath = strings.TrimSpace(cfg.Log.Output.FilePath)
+	cfg.Log.TrafficAudit.Dir = strings.TrimSpace(cfg.Log.TrafficAudit.Dir)
+	cfg.Log.TrafficAudit.Node = strings.TrimSpace(cfg.Log.TrafficAudit.Node)
 	cfg.Gateway.ForcedCodexInstructionsTemplateFile = strings.TrimSpace(cfg.Gateway.ForcedCodexInstructionsTemplateFile)
 	if cfg.Gateway.ForcedCodexInstructionsTemplateFile != "" {
 		content, err := os.ReadFile(cfg.Gateway.ForcedCodexInstructionsTemplateFile)
@@ -2227,6 +2237,8 @@ func setDefaults() {
 	viper.SetDefault("log.sampling.enabled", false)
 	viper.SetDefault("log.sampling.initial", 100)
 	viper.SetDefault("log.sampling.thereafter", 100)
+	viper.SetDefault("log.traffic_audit.dir", "")
+	viper.SetDefault("log.traffic_audit.node", "")
 
 	// CORS
 	viper.SetDefault("cors.allowed_origins", []string{})

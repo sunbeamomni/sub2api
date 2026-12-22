@@ -1,0 +1,203 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    # Daily at 02:00 UTC (10:00 Asia/Shanghai)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Upstream branch in Wei-Shaw/sub2api to sync from'
+        required: false
+        default: 'main'
+        type: string
+
+concurrency:
+  group: sync-upstream-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  sync:
+    if: github.repository != 'Wei-Shaw/sub2api'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_UPSTREAM_TOKEN || github.token }}
+
+      - name: Fetch upstream and sync via Pull Request
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_UPSTREAM_TOKEN || github.token }}
+          USING_CUSTOM_TOKEN: ${{ secrets.SYNC_UPSTREAM_TOKEN != '' }}
+          UPSTREAM_REPO: Wei-Shaw/sub2api
+          UPSTREAM_REF: ${{ inputs.upstream_ref || 'main' }}
+          BASE_BRANCH: main
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$UPSTREAM_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$UPSTREAM_REF" == -* ]] || [[ "$UPSTREAM_REF" == *".."* ]]; then
+            echo "::error::Invalid upstream_ref: $UPSTREAM_REF"
+            exit 1
+          fi
+
+          SYNC_BRANCH="sync/upstream-${UPSTREAM_REF//\//-}"
+          ISSUE_TITLE="[Upstream Sync] Manual merge required (${UPSTREAM_REPO})"
+          PR_BODY_FILE="$(mktemp)"
+          ISSUE_BODY_FILE="$(mktemp)"
+          PUSH_ERR_FILE="$(mktemp)"
+          trap 'rm -f "$PR_BODY_FILE" "$ISSUE_BODY_FILE" "$PUSH_ERR_FILE"' EXIT
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream "https://github.com/${UPSTREAM_REPO}.git"
+          else
+            git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          fi
+
+          # CRITICAL: never fetch or push upstream tags so upstream v* tags cannot
+          # collide with this repository's release line or trigger release.yml.
+          git fetch --no-tags upstream "$UPSTREAM_REF"
+
+          UPSTREAM_SHA="$(git rev-parse FETCH_HEAD)"
+          UPSTREAM_SHORT="${UPSTREAM_SHA:0:8}"
+          COMMIT_COUNT="$(git rev-list --count "HEAD..FETCH_HEAD")"
+
+          if [ "$COMMIT_COUNT" -eq 0 ]; then
+            echo "Already up to date with ${UPSTREAM_REPO}@${UPSTREAM_REF} (${UPSTREAM_SHORT})."
+            exit 0
+          fi
+
+          echo "Found ${COMMIT_COUNT} new commit(s) from ${UPSTREAM_REPO}@${UPSTREAM_REF} (${UPSTREAM_SHORT})."
+
+          git checkout -B "$SYNC_BRANCH" HEAD
+
+          open_or_update_issue() {
+            local existing_issue
+            existing_issue="$(gh issue list --state open --search "\"${ISSUE_TITLE}\" in:title" --json number,title \
+              --jq ".[] | select(.title == \"${ISSUE_TITLE}\") | .number" | head -n 1 || true)"
+            if [ -n "$existing_issue" ]; then
+              gh issue edit "$existing_issue" --body-file "$ISSUE_BODY_FILE"
+              echo "Updated existing upstream sync issue #${existing_issue}."
+            else
+              gh issue create --title "$ISSUE_TITLE" --body-file "$ISSUE_BODY_FILE"
+              echo "Created upstream sync issue."
+            fi
+          }
+
+          if ! git merge --no-edit --no-ff -m "chore: sync upstream ${UPSTREAM_REPO}@${UPSTREAM_REF} (${UPSTREAM_SHORT})" FETCH_HEAD; then
+            CONFLICTED_FILES="$(git diff --name-only --diff-filter=U || true)"
+            git merge --abort || true
+
+            {
+              echo "## Upstream Auto-Sync Conflict"
+              echo ""
+              echo "Automatic merge from \`${UPSTREAM_REPO}@${UPSTREAM_REF}\` (\`${UPSTREAM_SHORT}\`, **${COMMIT_COUNT}** new commits) encountered conflicts and was aborted."
+              echo ""
+              echo "### Conflicted Files"
+              echo '```text'
+              if [ -n "$CONFLICTED_FILES" ]; then
+                echo "$CONFLICTED_FILES"
+              else
+                echo "(unable to list conflicted files)"
+              fi
+              echo '```'
+              echo ""
+              echo "### Manual Sync Commands"
+              echo '```bash'
+              echo "git remote add upstream https://github.com/${UPSTREAM_REPO}.git 2>/dev/null || true"
+              echo "git fetch --no-tags upstream ${UPSTREAM_REF}"
+              echo "git checkout -B ${SYNC_BRANCH} origin/${BASE_BRANCH}"
+              echo "git merge --no-ff upstream/${UPSTREAM_REF}"
+              echo "# Resolve conflicts (ensure update/deploy/image anchoring to ${GITHUB_REPOSITORY} is preserved), then:"
+              echo "git commit"
+              echo "git push -u origin ${SYNC_BRANCH}"
+              echo '```'
+              echo ""
+              echo "> **Note:** Upstream tags are intentionally NOT synced (\`--no-tags\`)."
+            } > "$ISSUE_BODY_FILE"
+
+            open_or_update_issue
+            exit 1
+          fi
+
+          if ! git push --force origin "HEAD:refs/heads/${SYNC_BRANCH}" 2>"$PUSH_ERR_FILE"; then
+            PUSH_ERR="$(cat "$PUSH_ERR_FILE")"
+            {
+              echo "## Upstream Auto-Sync Push Rejected"
+              echo ""
+              echo "Merged \`${UPSTREAM_REPO}@${UPSTREAM_REF}\` (\`${UPSTREAM_SHORT}\`, **${COMMIT_COUNT}** new commits) cleanly, but pushing \`${SYNC_BRANCH}\` failed."
+              echo ""
+              echo "This usually happens when upstream commits modify \`.github/workflows/*\` and \`SYNC_UPSTREAM_TOKEN\` (PAT with \`repo\` + \`workflow\` scope) is not configured."
+              echo ""
+              echo "### Error Output"
+              echo '```text'
+              echo "$PUSH_ERR"
+              echo '```'
+              echo ""
+              echo "### Resolution"
+              echo "1. Configure repository secret \`SYNC_UPSTREAM_TOKEN\` (PAT with \`repo\` and \`workflow\` permissions) and re-run the workflow, **or**"
+              echo "2. Sync locally:"
+              echo '```bash'
+              echo "git remote add upstream https://github.com/${UPSTREAM_REPO}.git 2>/dev/null || true"
+              echo "git fetch --no-tags upstream ${UPSTREAM_REF}"
+              echo "git checkout -B ${SYNC_BRANCH} origin/${BASE_BRANCH}"
+              echo "git merge --no-ff upstream/${UPSTREAM_REF}"
+              echo "git push -u origin ${SYNC_BRANCH}"
+              echo '```'
+            } > "$ISSUE_BODY_FILE"
+
+            open_or_update_issue
+            exit 1
+          fi
+
+          COMMIT_LOG="$(git log --no-merges --pretty=format:'- `%h` %s' -n 50 "${BASE_BRANCH}..FETCH_HEAD")"
+          PR_TITLE="chore: sync upstream ${UPSTREAM_REPO}@${UPSTREAM_REF} (${COMMIT_COUNT} commits, ${UPSTREAM_SHORT})"
+
+          {
+            echo "## Upstream Sync Summary"
+            echo ""
+            echo "- **Upstream:** \`${UPSTREAM_REPO}@${UPSTREAM_REF}\` (\`${UPSTREAM_SHA}\`)"
+            echo "- **Commits ahead of \`${BASE_BRANCH}\`:** ${COMMIT_COUNT}"
+            echo "- **Tags synced:** None (\`--no-tags\` enforced so upstream releases never trigger \`release.yml\`)"
+            echo ""
+            if [ "$USING_CUSTOM_TOKEN" != "true" ]; then
+              echo "> **CI note:** This PR was created/updated with the default \`GITHUB_TOKEN\`, which does not automatically trigger \`pull_request\` checks. Close and reopen the PR (or configure \`SYNC_UPSTREAM_TOKEN\`) to trigger CI before merging."
+              echo ""
+            fi
+            echo "### Pre-Merge Anchoring Checklist"
+            echo "- [ ] \`backend/internal/service/update_service.go\` still anchors \`githubRepo = \"${GITHUB_REPOSITORY}\"\` and download URL validation"
+            echo "- [ ] \`frontend/src/components/common/VersionBadge.vue\` still anchors \`GITHUB_REPO\` and GHCR \`DOCKER_IMAGE\`"
+            echo "- [ ] \`deploy/install.sh\`, \`deploy/docker-deploy.sh\`, \`deploy/docker-compose*.yml\`, and \`Dockerfile*\` still point to \`${GITHUB_REPOSITORY}\`"
+            echo "- [ ] CI checks pass before merging"
+            echo ""
+            echo "### Recent Upstream Commits (up to 50)"
+            echo "$COMMIT_LOG"
+          } > "$PR_BODY_FILE"
+
+          EXISTING_PR="$(gh pr list --state open --base "$BASE_BRANCH" --head "$SYNC_BRANCH" --json number --jq '.[0].number' || true)"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file "$PR_BODY_FILE"
+            PR_URL="$(gh pr view "$EXISTING_PR" --json url --jq '.url')"
+            echo "Updated existing sync PR #${EXISTING_PR}: ${PR_URL}"
+          else
+            PR_URL="$(gh pr create --base "$BASE_BRANCH" --head "$SYNC_BRANCH" --title "$PR_TITLE" --body-file "$PR_BODY_FILE")"
+            echo "Created sync PR: ${PR_URL}"
+          fi
+
+          # Close any previously opened conflict issue once a clean sync PR is ready.
+          EXISTING_ISSUE="$(gh issue list --state open --search "\"${ISSUE_TITLE}\" in:title" --json number,title \
+            --jq ".[] | select(.title == \"${ISSUE_TITLE}\") | .number" | head -n 1 || true)"
+          if [ -n "$EXISTING_ISSUE" ]; then
+            gh issue comment "$EXISTING_ISSUE" --body "Resolved by clean upstream sync PR: ${PR_URL}"
+            gh issue close "$EXISTING_ISSUE"
+          fi

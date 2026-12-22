@@ -1014,7 +1014,16 @@ var ProviderSet = wire.NewSet(
 	ProvideUserPlatformQuotaUsageFlusher,
 	NewUsageBillingLaneCombiner,
 	ProvideUsageBillingRepository,
+	ProvideLogMaintenanceService,
 )
+
+// ProvideLogMaintenanceService creates and starts the traffic audit writer and
+// periodic server log file cleanup service.
+func ProvideLogMaintenanceService(cfg *config.Config, settingService *SettingService) *LogMaintenanceService {
+	svc := NewLogMaintenanceService(cfg, settingService)
+	svc.Start()
+	return svc
+}
 
 // ProvideUsageBillingRepository 以按用户合并结算的通道作为各服务使用的计费仓储。
 func ProvideUsageBillingRepository(lanes *UsageBillingLaneCombiner) UsageBillingRepository {

@@ -1997,6 +1997,10 @@
             </div>
           </div>
 
+          <!-- Traffic Audit & Server Log Management -->
+          <TrafficAuditSettingsCard />
+          <ServerLogManagementCard />
+
           <!-- 人机验证 Settings -->
           <div class="card">
             <div
@@ -9008,6 +9012,8 @@ import {
 } from "@/utils/rechargeBonus";
 import RegistrationEmailBlacklistEditor from "@/components/admin/settings/RegistrationEmailBlacklistEditor.vue";
 import OpenAIFastPolicyUserSelector from "@/views/admin/settings/OpenAIFastPolicyUserSelector.vue";
+import TrafficAuditSettingsCard from "@/views/admin/settings/TrafficAuditSettingsCard.vue";
+import ServerLogManagementCard from "@/views/admin/settings/ServerLogManagementCard.vue";
 import { useClipboard } from "@/composables/useClipboard";
 import {
   useStepUp,
@@ -9049,14 +9055,14 @@ function localText(zh: string, en: string): string {
 
 const paymentGuideHref = computed(() =>
   locale.value.startsWith("zh")
-    ? "https://github.com/Wei-Shaw/sub2api/blob/main/docs/PAYMENT_CN.md"
-    : "https://github.com/Wei-Shaw/sub2api/blob/main/docs/PAYMENT.md",
+    ? "https://github.com/sunbeamomni/sub2api/blob/main/docs/PAYMENT_CN.md"
+    : "https://github.com/sunbeamomni/sub2api/blob/main/docs/PAYMENT.md",
 );
 
 const paymentMethodsHref = computed(() =>
   locale.value.startsWith("zh")
-    ? "https://github.com/Wei-Shaw/sub2api/blob/main/docs/PAYMENT_CN.md#支持的支付方式"
-    : "https://github.com/Wei-Shaw/sub2api/blob/main/docs/PAYMENT.md#supported-payment-methods",
+    ? "https://github.com/sunbeamomni/sub2api/blob/main/docs/PAYMENT_CN.md#支持的支付方式"
+    : "https://github.com/sunbeamomni/sub2api/blob/main/docs/PAYMENT.md#supported-payment-methods",
 );
 
 type SettingsTab =

@@ -41,13 +41,17 @@ type updateServiceGitHubClientStub struct {
 	release        *GitHubRelease
 	recentReleases []*GitHubRelease
 	recentErr      error
+	lastLatestRepo string
+	lastRecentRepo string
 }
 
-func (s *updateServiceGitHubClientStub) FetchLatestRelease(context.Context, string) (*GitHubRelease, error) {
+func (s *updateServiceGitHubClientStub) FetchLatestRelease(_ context.Context, repo string) (*GitHubRelease, error) {
+	s.lastLatestRepo = repo
 	return s.release, nil
 }
 
-func (s *updateServiceGitHubClientStub) FetchRecentReleases(context.Context, string, int) ([]*GitHubRelease, error) {
+func (s *updateServiceGitHubClientStub) FetchRecentReleases(_ context.Context, repo string, _ int) ([]*GitHubRelease, error) {
+	s.lastRecentRepo = repo
 	return s.recentReleases, s.recentErr
 }
 
@@ -290,8 +294,8 @@ func TestUpdateServicePerformUpdateRejectsUnverifiedBinaryAndPreservesCurrent(t 
 			release: &GitHubRelease{
 				TagName: "v0.2.0",
 				Assets: []GitHubAsset{
-					{Name: archiveName, BrowserDownloadURL: "https://github.com/Wei-Shaw/sub2api/releases/download/v0.2.0/" + archiveName},
-					{Name: "checksums.txt", BrowserDownloadURL: "https://github.com/Wei-Shaw/sub2api/releases/download/v0.2.0/checksums.txt"},
+					{Name: archiveName, BrowserDownloadURL: "https://github.com/sunbeamomni/sub2api/releases/download/v0.2.0/" + archiveName},
+					{Name: "checksums.txt", BrowserDownloadURL: "https://github.com/sunbeamomni/sub2api/releases/download/v0.2.0/checksums.txt"},
 				},
 			},
 		},
@@ -331,8 +335,8 @@ func TestUpdateServicePerformUpdateAndImmediateRollbackUsesCanonicalExePath(t *t
 			release: &GitHubRelease{
 				TagName: "v0.2.0",
 				Assets: []GitHubAsset{
-					{Name: archiveName, BrowserDownloadURL: "https://github.com/Wei-Shaw/sub2api/releases/download/v0.2.0/" + archiveName},
-					{Name: "checksums.txt", BrowserDownloadURL: "https://github.com/Wei-Shaw/sub2api/releases/download/v0.2.0/checksums.txt"},
+					{Name: archiveName, BrowserDownloadURL: "https://github.com/sunbeamomni/sub2api/releases/download/v0.2.0/" + archiveName},
+					{Name: "checksums.txt", BrowserDownloadURL: "https://github.com/sunbeamomni/sub2api/releases/download/v0.2.0/checksums.txt"},
 				},
 			},
 		},
@@ -359,4 +363,48 @@ func TestUpdateServicePerformUpdateAndImmediateRollbackUsesCanonicalExePath(t *t
 	require.NoError(t, err)
 	_, err = os.Stat(exePath + ".backup")
 	require.True(t, os.IsNotExist(err))
+}
+
+func TestUpdateServiceAnchorsToForkRepoAndRejectsUpstreamDownloads(t *testing.T) {
+	gh := &updateServiceGitHubClientStub{
+		release: &GitHubRelease{
+			TagName: "v0.2.33",
+			Name:    "Sub2API 0.2.33",
+			HTMLURL: "https://github.com/sunbeamomni/sub2api/releases/tag/v0.2.33",
+		},
+		recentReleases: []*GitHubRelease{
+			{TagName: "v0.2.31", HTMLURL: "https://github.com/sunbeamomni/sub2api/releases/tag/v0.2.31"},
+		},
+	}
+	// Seed cache with a legacy/upstream entry (no repo field or wrong repo) to verify it is ignored.
+	cache := &updateServiceCacheStub{
+		data: fmt.Sprintf(`{"repo":"Wei-Shaw/sub2api","latest":"9.9.9","timestamp":%d}`, time.Now().Unix()),
+	}
+	svc := NewUpdateService(cache, gh, "0.2.32", "release")
+
+	info, err := svc.CheckUpdate(context.Background(), false)
+	require.NoError(t, err)
+	require.False(t, info.Cached, "legacy/upstream cache entry must be rejected")
+	require.Equal(t, "sunbeamomni/sub2api", gh.lastLatestRepo)
+	require.Equal(t, "0.2.33", info.LatestVersion)
+
+	// Subsequent non-forced check should hit cache stamped with our repo.
+	cachedInfo, err := svc.CheckUpdate(context.Background(), false)
+	require.NoError(t, err)
+	require.True(t, cachedInfo.Cached)
+	require.Equal(t, "0.2.33", cachedInfo.LatestVersion)
+
+	_, err = svc.ListRollbackVersions(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "sunbeamomni/sub2api", gh.lastRecentRepo)
+
+	// Download URL validation must accept our repo and reject upstream/third-party repos.
+	require.NoError(t, validateDownloadURL("https://github.com/sunbeamomni/sub2api/releases/download/v0.2.33/sub2api_0.2.33_linux_amd64.tar.gz"))
+	require.NoError(t, validateDownloadURL("https://objects.githubusercontent.com/github-production-release-asset-2e65be/asset"))
+	require.NoError(t, validateDownloadURL("https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/asset"))
+
+	require.ErrorContains(t, validateDownloadURL("https://github.com/Wei-Shaw/sub2api/releases/download/v0.2.33/sub2api_0.2.33_linux_amd64.tar.gz"), "untrusted repository path")
+	require.ErrorContains(t, validateDownloadURL("https://github.com/sunbeamomni/sub2api/releases/download/../evil/sub2api.tar.gz"), "invalid download path")
+	require.ErrorContains(t, validateDownloadURL("http://github.com/sunbeamomni/sub2api/releases/download/v0.2.33/a.tar.gz"), "only HTTPS")
+	require.ErrorContains(t, validateDownloadURL("https://evil.example.com/sub2api.tar.gz"), "untrusted host")
 }

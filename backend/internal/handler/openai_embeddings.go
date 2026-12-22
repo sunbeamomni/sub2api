@@ -184,7 +184,7 @@ func (h *OpenAIGatewayHandler) Embeddings(c *gin.Context) {
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
 		}
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		setOpsSelectedAccountMeta(c, account)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, "", selection, false, &streamStarted, reqLog)
 		if slotResult == openAISlotAcquireProfitVetoed {

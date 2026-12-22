@@ -313,7 +313,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				}
 			}
 		}
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		setOpsSelectedAccountMeta(c, account)
 
 		// composite 账号池 per-attempt 平台策略：对实际选中平台补做 user×platform
 		// 配额预检与渠道映射/限制（准入 CheckBillingEligibility 时池没有 resolved

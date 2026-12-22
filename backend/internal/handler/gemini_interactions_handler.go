@@ -223,7 +223,7 @@ func (h *GatewayHandler) GeminiV1BetaInteractions(c *gin.Context) {
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), googleSecurityAuditError) {
 			return
 		}
-		setOpsSelectedAccount(c, account.ID, account.Platform)
+		setOpsSelectedAccountMeta(c, account)
 
 		accountReleaseFunc := selection.ReleaseFunc
 		if !selection.Acquired {
