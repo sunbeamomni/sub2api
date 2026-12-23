@@ -1,6 +1,6 @@
 # log-backup
 
-把 sub2api 的旧日志（流量审计 `.jsonl.gz` 与轮转后的服务端日志 `sub2api-*.log*`）传到 S3 兼容的对象存储（Backblaze B2、Cloudflare R2、Amazon S3、腾讯云 COS 等），确认上传成功后删除本地文件。适合用 crontab 定时运行。
+把 sub2api 的旧日志（流量审计 `.jsonl.zst` / 历史 `.jsonl.gz` 与轮转后的服务端日志 `sub2api-*.log*`）传到 S3 兼容的对象存储（Backblaze B2、Cloudflare R2、Amazon S3、腾讯云 COS 等），确认上传成功后删除本地文件。适合用 crontab 定时运行。
 
 这是一个独立的 Go 模块，不依赖主程序的代码。
 
@@ -27,7 +27,7 @@ sh build.sh
 
 ## 行为
 
-- **选文件**：选 `LOG_DIR` 下匹配 `INCLUDE`、最后修改时间早于 `OLDER_THAN_DAYS` 天的普通文件。默认通配符 `traffic-audit/*.jsonl.gz,sub2api-*.log,sub2api-*.log.gz` 永远不会匹配正在写入的 `.jsonl` 和活跃的 `sub2api.log`。
+- **选文件**：选 `LOG_DIR` 下匹配 `INCLUDE`、最后修改时间早于 `OLDER_THAN_DAYS` 天的普通文件。默认通配符 `traffic-audit/*.jsonl.zst,traffic-audit/*.jsonl.gz,sub2api-*.log,sub2api-*.log.gz` 永远不会匹配正在写入的 `.jsonl` 和活跃的 `sub2api.log`。
 - **对象键**：`S3_PREFIX/相对 LOG_DIR 的路径`。多台机器共用一个桶时，每台要用不同的前缀。
 - **上传**：上传时带 Content-MD5，传输出错的数据会被存储端拒收。对象的元数据里会记录文件的 SHA-256。
 - **删除**：上传成功后才删除本地文件。如果上传期间文件被修改过，本地文件会保留。

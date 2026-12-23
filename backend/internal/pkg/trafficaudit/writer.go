@@ -2,7 +2,7 @@ package trafficaudit
 
 import (
 	"cmp"
-	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 const (
@@ -25,14 +27,27 @@ const (
 	hourLayout     = "2006010215"
 	plainExt       = ".jsonl"
 	compressingExt = ".jsonl.compressing"
-	gzipExt        = ".jsonl.gz"
+	zstdExt        = ".jsonl.zst"
+	legacyGzipExt  = ".jsonl.gz"
 	maintainEvery  = time.Minute
+
+	// zstdMinWindowSize and zstdMaxWindowSize bound the sliding window for
+	// hourly archive compression. Capping at 64 MiB keeps peak encoder RAM
+	// predictable and stays well within standard `zstd -d` / `zstdcat`'s
+	// default 128 MiB decode window (zero extra CLI flags required), while
+	// capturing multi-turn conversation repetition across an entire hour.
+	zstdMinWindowSize = 1 << 20  // 1 MiB
+	zstdMaxWindowSize = 64 << 20 // 64 MiB
 )
 
 var errWriterClosed = errors.New("traffic audit writer is closed")
 
 // fileNamePattern matches traffic-audit-<node>-<YYYYMMDDHH>[.<part>]<ext>.
-var fileNamePattern = regexp.MustCompile(`^traffic-audit-(.+)-(\d{10})(?:\.(\d+))?(\.jsonl(?:\.compressing|\.gz)?)$`)
+var fileNamePattern = regexp.MustCompile(`^traffic-audit-(.+)-(\d{10})(?:\.(\d+))?(\.jsonl(?:\.compressing|\.zst|\.gz)?)$`)
+
+func isCompressedExt(ext string) bool {
+	return ext == zstdExt || ext == legacyGzipExt
+}
 
 type auditFile struct {
 	node string
@@ -61,8 +76,10 @@ func parseFileName(name string) (auditFile, bool) {
 }
 
 // Writer appends JSONL records to the active file of the current hour,
-// splits files on size threshold, compresses finished files to gzip, and
-// prunes compressed archives by age and total folder size.
+// splits files on size threshold, summarizes undecryptable encrypted_content
+// fields, deduplicates repeated large base64 payloads per file (losslessly),
+// compresses finished files to zstd, and prunes compressed archives (both .zst
+// and legacy .gz) by age and total folder size.
 //
 // Files are named traffic-audit-<node>-<YYYYMMDDHH>[.<part>].jsonl in local
 // time. On Unix, the writer holds a non-blocking flock on its active .jsonl
@@ -75,12 +92,13 @@ type Writer struct {
 	now    func() time.Time
 	limits func() Limits
 
-	mu     sync.Mutex
-	file   *os.File
-	name   string
-	hour   string
-	size   int64
-	closed bool
+	mu         sync.Mutex
+	file       *os.File
+	name       string
+	hour       string
+	size       int64
+	seenBase64 base64DedupSet
+	closed     bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -127,9 +145,9 @@ func fileSafeNode(node string) string {
 	return safe
 }
 
-// Write appends one JSON record line to the current file, rotating when the
-// hour changes or adding the line would exceed MaxFileBytes (a single line
-// larger than MaxFileBytes gets a file of its own).
+// Write appends one pre-encoded JSON record line to the current file, rotating
+// when the hour changes or adding the line would exceed MaxFileBytes (a single
+// line larger than MaxFileBytes gets a file of its own).
 func (w *Writer) Write(line []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -147,6 +165,72 @@ func (w *Writer) Write(line []byte) error {
 			return err
 		}
 	}
+	return w.writeLineLocked(line)
+}
+
+// WriteRecord compacts rec (summarizing encrypted_content and deduplicating
+// large base64 payloads against the active file), encodes it as JSON, and
+// appends it to the active file. Rotation resets the per-file base64 dedup
+// table before compacting so every file remains 100% self-contained.
+func (w *Writer) WriteRecord(rec *Record) error {
+	if rec == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return errWriterClosed
+	}
+
+	hour := w.now().Format(hourLayout)
+	if w.file != nil && w.hour != hour {
+		w.closeFileLocked()
+	}
+
+	maxBytes := w.limits().MaxFileBytes
+	var (
+		line    []byte
+		pending map[[32]byte]struct{}
+		err     error
+	)
+
+	if w.file != nil && maxBytes > 0 && w.size > 0 {
+		// Trial-compact a shallow copy first so if the encoded line would
+		// overflow MaxFileBytes we can rotate and re-compact the untouched
+		// record against the fresh file's empty dedup set.
+		trial := cloneRecordForCompaction(rec)
+		pending = compactRecord(trial, &w.seenBase64)
+		line, err = json.Marshal(trial)
+		if err != nil {
+			return err
+		}
+		if w.size+int64(len(line))+1 > maxBytes {
+			w.closeFileLocked()
+			pending = nil
+			line = nil
+		}
+	}
+
+	if w.file == nil {
+		if err := w.openLocked(hour); err != nil {
+			return err
+		}
+	}
+	if line == nil {
+		pending = compactRecord(rec, &w.seenBase64)
+		line, err = json.Marshal(rec)
+		if err != nil {
+			return err
+		}
+	}
+	if err := w.writeLineLocked(line); err != nil {
+		return err
+	}
+	w.seenBase64.commit(pending)
+	return nil
+}
+
+func (w *Writer) writeLineLocked(line []byte) error {
 	written, err := w.file.Write(line)
 	w.size += int64(written)
 	if err != nil {
@@ -197,18 +281,21 @@ func (w *Writer) openLocked(hour string) error {
 			return err
 		}
 		w.file, w.name, w.hour, w.size = file, name, hour, 0
+		w.seenBase64.reset()
 		return nil
 	}
 }
 
 func (w *Writer) closeFileLocked() {
 	if w.file == nil {
+		w.seenBase64.reset()
 		return
 	}
 	if err := w.file.Close(); err != nil {
 		slog.Error("traffic_audit_write_failed", "error", err)
 	}
 	w.file, w.name, w.hour, w.size = nil, "", "", 0
+	w.seenBase64.reset()
 }
 
 // Maintain closes any active file from a past hour, compresses finished files
@@ -280,10 +367,11 @@ func (w *Writer) claimFinishedLocked() []string {
 	return claimed
 }
 
-// compressFile gzips a .compressing file into its .jsonl.gz sibling and
-// deletes the source. A non-blocking lock on src prevents overlapping workers
-// from double-compressing the same file. If dst already exists (e.g. clock
-// stepped backward), the new data is appended as another gzip member.
+// compressFile compresses a .compressing file into its .jsonl.zst sibling
+// using Zstandard with an adaptive sliding window (up to 64 MiB) and deletes
+// the source. A non-blocking lock on src prevents overlapping workers from
+// double-compressing the same file. If dst already exists (e.g. clock stepped
+// backward), the new data is appended as another Zstandard frame (RFC 8878).
 func compressFile(src string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -295,13 +383,18 @@ func compressFile(src string) error {
 	}
 	defer func() { _ = in.Close() }()
 
-	dst := strings.TrimSuffix(src, compressingExt) + gzipExt
+	var srcSize int64
+	if info, statErr := in.Stat(); statErr == nil {
+		srcSize = info.Size()
+	}
+
+	dst := strings.TrimSuffix(src, compressingExt) + zstdExt
 	if _, err := os.Stat(dst); err == nil {
 		file, err := os.OpenFile(dst, os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return err
 		}
-		if err := gzipReaderInto(file, in); err != nil {
+		if err := zstdReaderInto(file, in, srcSize); err != nil {
 			_ = file.Close()
 			return err
 		}
@@ -316,7 +409,7 @@ func compressFile(src string) error {
 	if err != nil {
 		return err
 	}
-	if err := gzipReaderInto(file, in); err != nil {
+	if err := zstdReaderInto(file, in, srcSize); err != nil {
 		_ = file.Close()
 		_ = os.Remove(tmp)
 		return err
@@ -332,9 +425,26 @@ func compressFile(src string) error {
 	return os.Remove(src)
 }
 
-func gzipReaderInto(file *os.File, in io.Reader) error {
-	zw := gzip.NewWriter(file)
+func zstdWindowForSize(srcSize int64) int {
+	win := zstdMinWindowSize
+	for int64(win) < srcSize && win < zstdMaxWindowSize {
+		win <<= 1
+	}
+	return win
+}
+
+func zstdReaderInto(file *os.File, in io.Reader, srcSize int64) error {
+	zw, err := zstd.NewWriter(
+		file,
+		zstd.WithEncoderLevel(zstd.SpeedBetterCompression),
+		zstd.WithWindowSize(zstdWindowForSize(srcSize)),
+		zstd.WithEncoderConcurrency(1),
+	)
+	if err != nil {
+		return err
+	}
 	if _, err := io.Copy(zw, in); err != nil {
+		_ = zw.Close()
 		return err
 	}
 	if err := zw.Close(); err != nil {
@@ -374,7 +484,7 @@ func (w *Writer) prune(now time.Time) {
 		}
 		total += info.Size()
 		file, ok := parseFileName(entry.Name())
-		if !ok || file.ext != gzipExt {
+		if !ok || !isCompressedExt(file.ext) {
 			continue
 		}
 		hour, err := time.ParseInLocation(hourLayout, file.hour, now.Location())

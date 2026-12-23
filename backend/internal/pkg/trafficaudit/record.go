@@ -3,7 +3,6 @@ package trafficaudit
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"maps"
@@ -315,12 +314,7 @@ func (r *Recorder) Finish(c *gin.Context, meta ClientMeta) {
 		}
 	}
 
-	line, err := json.Marshal(rec)
-	if err != nil {
-		slog.Error("traffic_audit_record_encode_failed", "error", err)
-		return
-	}
-	if err := r.writer.Write(line); err != nil {
+	if err := r.writer.WriteRecord(&rec); err != nil {
 		// A full disk fails every request; one warning per minute is enough.
 		now := end.Unix()
 		last := lastWriteFailure.Load()

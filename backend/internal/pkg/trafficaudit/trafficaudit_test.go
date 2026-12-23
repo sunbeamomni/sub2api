@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/trafficaudit"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,7 +27,13 @@ func readAuditFile(t *testing.T, path string) string {
 	require.NoError(t, err)
 	defer func() { _ = file.Close() }()
 	var reader io.Reader = file
-	if strings.HasSuffix(path, ".gz") {
+	switch {
+	case strings.HasSuffix(path, ".zst"):
+		zr, err := zstd.NewReader(file)
+		require.NoError(t, err)
+		defer zr.Close()
+		reader = zr
+	case strings.HasSuffix(path, ".gz"):
 		zr, err := gzip.NewReader(file)
 		require.NoError(t, err)
 		defer func() { _ = zr.Close() }()
@@ -57,7 +64,7 @@ func TestWriterCompressesPastHourAndKeepsCurrentHourPlain(t *testing.T) {
 	writer.Maintain()
 	writer.Close()
 
-	assert.Equal(t, "{\"n\":1}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.gz")))
+	assert.Equal(t, "{\"n\":1}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.zst")))
 	assert.Equal(t, "{\"n\":2}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113015.jsonl")))
 	assert.NoFileExists(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl"))
 	assert.NoFileExists(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.compressing"))
@@ -75,8 +82,8 @@ func TestWriterStartsNewFileWithinHourAtSizeLimit(t *testing.T) {
 	writer.Maintain()
 	writer.Close()
 
-	assert.Equal(t, "{\"n\":1}\n{\"n\":2}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.gz")))
-	assert.Equal(t, "{\"n\":3}\n{\"n\":4}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.1.jsonl.gz")))
+	assert.Equal(t, "{\"n\":1}\n{\"n\":2}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.zst")))
+	assert.Equal(t, "{\"n\":3}\n{\"n\":4}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.1.jsonl.zst")))
 	assert.Equal(t, "{\"n\":5}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.2.jsonl")))
 }
 
@@ -86,25 +93,38 @@ func TestWriterCompressesOnlyThisNodesLeftovers(t *testing.T) {
 	writeAuditFile(t, dir, "traffic-audit-node-a-2026113011.jsonl.compressing", "eleven\n")
 	writeAuditFile(t, dir, "traffic-audit-node-a-2026113014.jsonl", "current\n")
 	writeAuditFile(t, dir, "traffic-audit-node-a-b-2026113010.jsonl", "other node\n")
-	// Concatenated gzip member case (clock stepped backward after earlier compression).
+	// Concatenated zstd frame case (clock stepped backward after earlier compression).
 	writeAuditFile(t, dir, "traffic-audit-node-a-2026113012.jsonl", "twelve again\n")
 	var earlier bytes.Buffer
-	zw := gzip.NewWriter(&earlier)
-	_, err := zw.Write([]byte("twelve\n"))
+	zw, err := zstd.NewWriter(&earlier)
+	require.NoError(t, err)
+	_, err = zw.Write([]byte("twelve\n"))
 	require.NoError(t, err)
 	require.NoError(t, zw.Close())
-	writeAuditFile(t, dir, "traffic-audit-node-a-2026113012.jsonl.gz", earlier.String())
+	writeAuditFile(t, dir, "traffic-audit-node-a-2026113012.jsonl.zst", earlier.String())
+
+	// Legacy .jsonl.gz archive must still be counted by Stats().
+	var legacy bytes.Buffer
+	gw := gzip.NewWriter(&legacy)
+	_, err = gw.Write([]byte("legacy\n"))
+	require.NoError(t, err)
+	require.NoError(t, gw.Close())
+	writeAuditFile(t, dir, "traffic-audit-node-a-2026113009.jsonl.gz", legacy.String())
 
 	now := time.Date(2026, 11, 30, 14, 30, 0, 0, time.Local)
 	writer := trafficaudit.NewWriter(dir, "node-a", func() time.Time { return now }, fixedLimits(trafficaudit.Limits{}))
 	writer.Maintain()
 	require.NoError(t, writer.Write([]byte("restarted")))
+	count, total := writer.Stats()
 	writer.Close()
 
-	assert.Equal(t, "ten\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113010.jsonl.gz")))
-	assert.Equal(t, "eleven\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113011.jsonl.gz")))
-	assert.Equal(t, "twelve\ntwelve again\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113012.jsonl.gz")))
-	assert.Equal(t, "current\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.gz")))
+	assert.Equal(t, 7, count)
+	assert.Positive(t, total)
+	assert.Equal(t, "legacy\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113009.jsonl.gz")))
+	assert.Equal(t, "ten\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113010.jsonl.zst")))
+	assert.Equal(t, "eleven\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113011.jsonl.zst")))
+	assert.Equal(t, "twelve\ntwelve again\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113012.jsonl.zst")))
+	assert.Equal(t, "current\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.zst")))
 	assert.Equal(t, "restarted\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.1.jsonl")))
 	assert.Equal(t, "other node\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-b-2026113010.jsonl")))
 }
@@ -122,7 +142,7 @@ func TestWriterBlueGreenOverlapPreservesActiveFileViaFlock(t *testing.T) {
 	// Green starts up while blue is still draining: green must NOT compress blue's active file.
 	green.Maintain()
 	assert.FileExists(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl"))
-	assert.NoFileExists(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.gz"))
+	assert.NoFileExists(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.zst"))
 
 	require.NoError(t, green.Write([]byte(`{"worker":"green-1"}`)))
 	require.NoError(t, blue.Write([]byte(`{"worker":"blue-2"}`)))
@@ -133,17 +153,18 @@ func TestWriterBlueGreenOverlapPreservesActiveFileViaFlock(t *testing.T) {
 	green.Maintain()
 	green.Close()
 
-	assert.Equal(t, "{\"worker\":\"blue-1\"}\n{\"worker\":\"blue-2\"}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.gz")))
+	assert.Equal(t, "{\"worker\":\"blue-1\"}\n{\"worker\":\"blue-2\"}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.jsonl.zst")))
 	assert.Equal(t, "{\"worker\":\"green-1\"}\n", readAuditFile(t, filepath.Join(dir, "traffic-audit-node-a-2026113014.1.jsonl")))
 }
 
 func TestWriterRemovesCompressedFilesPastRetentionOrSizeLimit(t *testing.T) {
+	// Include both new .jsonl.zst and legacy .jsonl.gz archives to verify backward-compatible pruning.
 	files := []string{
 		"traffic-audit-node-a-2026112913.jsonl.gz",
-		"traffic-audit-node-a-2026112914.jsonl.gz",
-		"traffic-audit-node-b-2026112001.jsonl.gz",
+		"traffic-audit-node-a-2026112914.jsonl.zst",
+		"traffic-audit-node-b-2026112001.jsonl.zst",
 		"traffic-audit-node-a-2026113013.jsonl.gz",
-		"traffic-audit-node-a-2026113013.1.jsonl.gz",
+		"traffic-audit-node-a-2026113013.1.jsonl.zst",
 		"traffic-audit-node-b-2026113014.jsonl",
 	}
 	tests := []struct {
@@ -156,9 +177,9 @@ func TestWriterRemovesCompressedFilesPastRetentionOrSizeLimit(t *testing.T) {
 			name:   "one day removes hours that ended a day ago across nodes",
 			limits: trafficaudit.Limits{RetentionDays: 1},
 			kept: []string{
-				"traffic-audit-node-a-2026112914.jsonl.gz",
+				"traffic-audit-node-a-2026112914.jsonl.zst",
 				"traffic-audit-node-a-2026113013.jsonl.gz",
-				"traffic-audit-node-a-2026113013.1.jsonl.gz",
+				"traffic-audit-node-a-2026113013.1.jsonl.zst",
 				"traffic-audit-node-b-2026113014.jsonl",
 			},
 		},
@@ -166,7 +187,7 @@ func TestWriterRemovesCompressedFilesPastRetentionOrSizeLimit(t *testing.T) {
 			name:   "size limit removes oldest compressed files until total fits",
 			limits: trafficaudit.Limits{MaxTotalBytes: 250},
 			kept: []string{
-				"traffic-audit-node-a-2026113013.1.jsonl.gz",
+				"traffic-audit-node-a-2026113013.1.jsonl.zst",
 				"traffic-audit-node-b-2026113014.jsonl",
 			},
 		},

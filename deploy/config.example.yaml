@@ -758,7 +758,7 @@ log:
     # 之后每 N 条保留 1 条
     thereafter: 100
   traffic_audit:
-    # Optional custom directory for traffic audit JSONL/gzip files.
+    # Optional custom directory for traffic audit JSONL/zstd files.
     # Empty means <log_dir>/traffic-audit.
     # 可选自定义流量审计文件目录；留空默认使用 <log_dir>/traffic-audit
     dir: ""

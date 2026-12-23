@@ -15,7 +15,7 @@ import (
 	"github.com/minio/minio-go/v7"
 )
 
-const defaultIncludePatterns = "traffic-audit/*.jsonl.gz,sub2api-*.log,sub2api-*.log.gz"
+const defaultIncludePatterns = "traffic-audit/*.jsonl.zst,traffic-audit/*.jsonl.gz,sub2api-*.log,sub2api-*.log.gz"
 
 type config struct {
 	LogDir      string

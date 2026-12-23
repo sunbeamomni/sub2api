@@ -1,9 +1,11 @@
 // Package trafficaudit writes enterprise traffic audit files: one JSON line
 // per gateway request containing client metadata, masked headers, every
 // upstream attempt (with decompressed bodies and upstream request IDs), and
-// the deduplicated client reply. Files rotate hourly and by optional per-file
-// size limit, compress to gzip in the background, and prune by retention days
-// and total folder size limit.
+// the deduplicated client reply. Undecryptable OpenAI encrypted_content fields
+// are summarized by byte size and SHA-256, and repeated large base64 payloads
+// are losslessly deduplicated within each file. Files rotate hourly and by
+// optional per-file size limit, compress to zstd in the background, and prune
+// by retention days and total folder size limit.
 package trafficaudit
 
 import (

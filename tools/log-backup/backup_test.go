@@ -34,6 +34,7 @@ func TestBackupUploadsOldLogsAndDeletesThemWithoutOverwriting(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
 	old, recent := now.Add(-10*24*time.Hour), now.Add(-time.Hour)
+	writeLog(t, dir, "traffic-audit/traffic-audit-n-2026110109.jsonl.zst", "audit-zst", old)
 	writeLog(t, dir, "traffic-audit/traffic-audit-n-2026110110.jsonl.gz", "audit", old)
 	writeLog(t, dir, "traffic-audit/traffic-audit-n-2026110111.jsonl", "not compressed", old)
 	writeLog(t, dir, "sub2api-2026-11-01T00-00-00.000.log.gz", "server log", old)
@@ -43,7 +44,7 @@ func TestBackupUploadsOldLogsAndDeletesThemWithoutOverwriting(t *testing.T) {
 
 	cfg := config{
 		LogDir:       dir,
-		Include:      []string{"traffic-audit/*.jsonl.gz", "sub2api-*.log", "sub2api-*.log.gz"},
+		Include:      []string{"traffic-audit/*.jsonl.zst", "traffic-audit/*.jsonl.gz", "sub2api-*.log", "sub2api-*.log.gz"},
 		OlderThan:    7 * 24 * time.Hour,
 		Concurrency:  2,
 		Endpoint:     strings.TrimPrefix(server.URL, "https://"),
@@ -80,20 +81,23 @@ func TestBackupUploadsOldLogsAndDeletesThemWithoutOverwriting(t *testing.T) {
 	assert.Equal(t, []string{
 		"node-1/sub2api-2026-11-01T00-00-00.000.log.gz",
 		"node-1/sub2api-2026-11-02T00-00-00.000.log",
+		"node-1/traffic-audit/traffic-audit-n-2026110109.jsonl.zst",
 		"node-1/traffic-audit/traffic-audit-n-2026110110.jsonl.gz",
 	}, keys)
 
-	assert.Equal(t, summary{Uploaded: 2, UploadedBytes: 15, Failed: 1}, backupAll(ctx, client, cfg, files))
+	assert.Equal(t, summary{Uploaded: 3, UploadedBytes: 24, Failed: 1}, backupAll(ctx, client, cfg, files))
+	assert.Equal(t, "audit-zst", objectText("node-1/traffic-audit/traffic-audit-n-2026110109.jsonl.zst"))
 	assert.Equal(t, "audit", objectText("node-1/traffic-audit/traffic-audit-n-2026110110.jsonl.gz"))
 	assert.Equal(t, "server log", objectText("node-1/sub2api-2026-11-01T00-00-00.000.log.gz"))
 	assert.Equal(t, "other content", objectText("node-1/sub2api-2026-11-02T00-00-00.000.log"), "an object is never overwritten")
 	for name, kept := range map[string]bool{
-		"traffic-audit/traffic-audit-n-2026110110.jsonl.gz": false,
-		"traffic-audit/traffic-audit-n-2026110111.jsonl":    true,
-		"sub2api-2026-11-01T00-00-00.000.log.gz":            false,
-		"sub2api-2026-11-02T00-00-00.000.log":               true,
-		"sub2api.log":                                       true,
-		"sub2api-2026-12-02T00-00-00.000.log.gz":            true,
+		"traffic-audit/traffic-audit-n-2026110109.jsonl.zst": false,
+		"traffic-audit/traffic-audit-n-2026110110.jsonl.gz":  false,
+		"traffic-audit/traffic-audit-n-2026110111.jsonl":     true,
+		"sub2api-2026-11-01T00-00-00.000.log.gz":             false,
+		"sub2api-2026-11-02T00-00-00.000.log":                true,
+		"sub2api.log":                                        true,
+		"sub2api-2026-12-02T00-00-00.000.log.gz":             true,
 	} {
 		_, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name)))
 		assert.Equal(t, kept, err == nil, name)
@@ -132,7 +136,7 @@ OLDER_THAN_DAYS=3
 	cfg, err := loadConfig()
 	require.NoError(t, err)
 	assert.Equal(t, "/app/data/logs", cfg.LogDir)
-	assert.Equal(t, []string{"traffic-audit/*.jsonl.gz", "sub2api-*.log", "sub2api-*.log.gz"}, cfg.Include)
+	assert.Equal(t, []string{"traffic-audit/*.jsonl.zst", "traffic-audit/*.jsonl.gz", "sub2api-*.log", "sub2api-*.log.gz"}, cfg.Include)
 	assert.Equal(t, 3*24*time.Hour, cfg.OlderThan)
 	assert.Equal(t, 4, cfg.Concurrency)
 	assert.Equal(t, "s3.us-west-004.backblazeb2.com", cfg.Endpoint)
