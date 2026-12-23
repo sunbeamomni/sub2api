@@ -9,11 +9,32 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-func TestResolveLogFilePath_Default(t *testing.T) {
+func TestResolveLogFilePath_DefaultContainer(t *testing.T) {
 	t.Setenv("DATA_DIR", "")
+	prev := isWritableDirFn
+	isWritableDirFn = func(dir string) bool { return dir == defaultContainerDataDir }
+	t.Cleanup(func() { isWritableDirFn = prev })
+
 	got := resolveLogFilePath("")
 	if got != DefaultContainerLogPath {
 		t.Fatalf("resolveLogFilePath() = %q, want %q", got, DefaultContainerLogPath)
+	}
+}
+
+func TestResolveLogFilePath_DefaultWorkingDirFallback(t *testing.T) {
+	t.Setenv("DATA_DIR", "")
+	prev := isWritableDirFn
+	isWritableDirFn = func(string) bool { return false }
+	t.Cleanup(func() { isWritableDirFn = prev })
+
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd() error: %v", err)
+	}
+	want := filepath.Join(wd, "logs", "sub2api.log")
+	got := resolveLogFilePath("")
+	if got != want {
+		t.Fatalf("resolveLogFilePath() = %q, want %q", got, want)
 	}
 }
 
@@ -36,6 +57,9 @@ func TestResolveLogFilePath_ExplicitPath(t *testing.T) {
 
 func TestNormalizedOptions_InvalidFallback(t *testing.T) {
 	t.Setenv("DATA_DIR", "")
+	prev := isWritableDirFn
+	isWritableDirFn = func(dir string) bool { return dir == defaultContainerDataDir }
+	t.Cleanup(func() { isWritableDirFn = prev })
 	opts := InitOptions{
 		Level:           "TRACE",
 		Format:          "TEXT",

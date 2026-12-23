@@ -96,6 +96,19 @@ assert_unsafe_invocation_rejected url-option -s --url \
 # Installer must remain anchored to this repository rather than upstream.
 grep -Fxq 'GITHUB_REPO="sunbeamomni/sub2api"' "$ROOT_DIR/deploy/install.sh"
 
+# Binary backup must stage+mv (never direct cp onto an existing executable) to avoid Linux ETXTBSY.
+if grep -Eq '^[[:space:]]*cp[[:space:]].*sub2api\.backup' "$ROOT_DIR/deploy/install.sh"; then
+    echo "installer uses direct cp onto sub2api.backup (triggers ETXTBSY on live processes)" >&2
+    exit 1
+fi
+grep -Fq 'backup_binary "$INSTALL_DIR/sub2api" "$INSTALL_DIR/sub2api.backup"' "$ROOT_DIR/deploy/install.sh"
+
+# Systemd script installs and upgrades must configure DATA_DIR under INSTALL_DIR
+# so logs and traffic-audit stay inside ReadWritePaths=/opt/sub2api.
+grep -Fq 'Environment=DATA_DIR=${INSTALL_DIR}' "$ROOT_DIR/deploy/install.sh"
+grep -Fq 'ensure_service_data_dir' "$ROOT_DIR/deploy/install.sh"
+grep -Fq 'Environment=DATA_DIR=/opt/sub2api' "$ROOT_DIR/deploy/sub2api.service"
+
 # Every installer release API request must use the scoped helper.
 test "$(grep -c 'github_api_curl .*https://api.github.com/' "$ROOT_DIR/deploy/install.sh")" -eq 3
 

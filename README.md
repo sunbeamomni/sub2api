@@ -516,7 +516,7 @@ sudo systemctl status sub2api
 sudo journalctl -u sub2api -n 50 --no-pager
 ```
 
-> To restore the previous binary if needed: `sudo cp /opt/sub2api/sub2api.backup /opt/sub2api/sub2api && sudo chown sub2api:sub2api /opt/sub2api/sub2api && sudo systemctl restart sub2api` (note that DB migrations are forward-only; restore the SQL dump if new migrations ran).
+> To restore the previous binary if needed (atomic swap avoids `Text file busy`): `sudo install -m 0755 -o sub2api -g sub2api /opt/sub2api/sub2api.backup /opt/sub2api/sub2api.restore && sudo mv -f /opt/sub2api/sub2api.restore /opt/sub2api/sub2api && sudo systemctl restart sub2api` (note that DB migrations are forward-only; restore the SQL dump if new migrations ran).
 
 #### 2. Migrating from Official `docker-deploy.sh` / Docker Compose
 

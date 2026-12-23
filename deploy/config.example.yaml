@@ -724,10 +724,12 @@ log:
     to_file: true
     # Empty means:
     # - DATA_DIR set: {{DATA_DIR}}/logs/sub2api.log
-    # - otherwise: /app/data/logs/sub2api.log
+    # - /app/data writable (container): /app/data/logs/sub2api.log
+    # - otherwise (systemd/host): ./logs/sub2api.log
     # 留空时：
     # - 设置 DATA_DIR：{{DATA_DIR}}/logs/sub2api.log
-    # - 否则：/app/data/logs/sub2api.log
+    # - /app/data 可写（容器）：/app/data/logs/sub2api.log
+    # - 否则（systemd/宿主机）：./logs/sub2api.log
     file_path: ""
   rotation:
     # Max file size before rotation (MB)

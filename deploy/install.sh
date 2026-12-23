@@ -707,6 +707,7 @@ setup_directories() {
     # Create directories
     mkdir -p "$INSTALL_DIR"
     mkdir -p "$INSTALL_DIR/data"
+    mkdir -p "$INSTALL_DIR/logs"
     mkdir -p "$CONFIG_DIR"
 
     # Set ownership
@@ -750,6 +751,7 @@ ReadWritePaths=/opt/sub2api
 
 # Environment - Server configuration
 Environment=GIN_MODE=release
+Environment=DATA_DIR=${INSTALL_DIR}
 Environment=SERVER_HOST=${SERVER_HOST}
 Environment=SERVER_PORT=${SERVER_PORT}
 
@@ -885,6 +887,46 @@ is_running_graceful_supervisor() {
     return 1
 }
 
+# Safely back up a binary via a same-directory staging file + atomic mv so
+# replacing an existing backup that is still executed by a live supervisor or
+# draining worker never fails with Linux ETXTBSY ("Text file busy").
+backup_binary() {
+    local src="$1"
+    local dst="$2"
+    local staged="${dst}.tmp.$$"
+    cp -p "$src" "$staged"
+    mv -f "$staged" "$dst"
+}
+
+# Ensure writable logs directory and DATA_DIR systemd drop-in exist on upgrades
+# from older/official installs so server logs and traffic-audit land under $INSTALL_DIR/logs
+# (inside ProtectSystem=strict ReadWritePaths=/opt/sub2api) instead of container-only /app/data/logs.
+ensure_service_data_dir() {
+    mkdir -p "$INSTALL_DIR/logs"
+    if id "$SERVICE_USER" &>/dev/null; then
+        chown "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR/logs"
+    fi
+
+    local unit_file="/etc/systemd/system/${SERVICE_NAME}.service"
+    local dropin_dir="/etc/systemd/system/${SERVICE_NAME}.service.d"
+    if [ -f "$unit_file" ]; then
+        local conf_files=("$unit_file")
+        local f
+        for f in "$dropin_dir"/*.conf; do
+            [ -f "$f" ] && conf_files+=("$f")
+        done
+        if ! grep -Eq '^[[:space:]]*Environment=.*DATA_DIR=' "${conf_files[@]}" 2>/dev/null; then
+            mkdir -p "$dropin_dir"
+            cat > "$dropin_dir/data-dir.conf" << EOF
+[Service]
+Environment=DATA_DIR=${INSTALL_DIR}
+EOF
+            systemctl daemon-reload 2>/dev/null || true
+            print_info "Configured DATA_DIR=${INSTALL_DIR} in $dropin_dir/data-dir.conf"
+        fi
+    fi
+}
+
 # Upgrade function
 upgrade() {
     # Check if Sub2API is installed
@@ -913,12 +955,13 @@ upgrade() {
     # Resolve and download new version BEFORE stopping/reloading so a network failure never causes downtime
     get_latest_version
 
-    # Backup current binary
-    cp "$INSTALL_DIR/sub2api" "$INSTALL_DIR/sub2api.backup"
+    # Backup current binary (atomic rename avoids ETXTBSY when old backup is still running)
+    backup_binary "$INSTALL_DIR/sub2api" "$INSTALL_DIR/sub2api.backup"
     print_info "$(msg 'backup_created'): $INSTALL_DIR/sub2api.backup"
 
     download_and_extract
     chown "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR/sub2api"
+    ensure_service_data_dir
 
     if [ "$can_hot_reload" = true ]; then
         local main_pid
@@ -982,7 +1025,7 @@ install_version() {
         else
             backup_name="sub2api.backup.$(date +%Y%m%d%H%M%S)"
         fi
-        cp "$INSTALL_DIR/sub2api" "$INSTALL_DIR/$backup_name"
+        backup_binary "$INSTALL_DIR/sub2api" "$INSTALL_DIR/$backup_name"
         print_info "$(msg 'backup_created'): $INSTALL_DIR/$backup_name"
     fi
 
@@ -994,6 +1037,7 @@ install_version() {
 
     # Set permissions
     chown "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR/sub2api"
+    ensure_service_data_dir
 
     if [ "$can_hot_reload" = true ]; then
         local main_pid

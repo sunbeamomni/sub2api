@@ -10,8 +10,13 @@ import (
 const (
 	// DefaultContainerLogPath 为容器内默认日志文件路径。
 	DefaultContainerLogPath = "/app/data/logs/sub2api.log"
+	defaultContainerDataDir = "/app/data"
 	defaultLogFilename      = "sub2api.log"
 )
+
+// isWritableDirFn checks whether a directory exists and is writable.
+// Overridable in unit tests so host/container fallback paths can be tested deterministically.
+var isWritableDirFn = isWritableDir
 
 type InitOptions struct {
 	Level           string
@@ -91,6 +96,21 @@ func (o InitOptions) normalized() InitOptions {
 	return out
 }
 
+func isWritableDir(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	f, err := os.CreateTemp(dir, ".sub2api-write-test-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
+}
+
 func resolveLogFilePath(explicit string) string {
 	explicit = strings.TrimSpace(explicit)
 	if explicit != "" {
@@ -100,7 +120,13 @@ func resolveLogFilePath(explicit string) string {
 	if dataDir != "" {
 		return filepath.Join(dataDir, "logs", defaultLogFilename)
 	}
-	return DefaultContainerLogPath
+	if isWritableDirFn(defaultContainerDataDir) {
+		return DefaultContainerLogPath
+	}
+	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
+		return filepath.Join(wd, "logs", defaultLogFilename)
+	}
+	return filepath.Join("logs", defaultLogFilename)
 }
 
 func bootstrapOptions() InitOptions {

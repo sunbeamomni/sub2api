@@ -554,7 +554,7 @@ sudo systemctl status sub2api
 sudo journalctl -u sub2api -n 50 --no-pager
 ```
 
-> 如需临时切回原二进制，可直接恢复备份：`sudo cp /opt/sub2api/sub2api.backup /opt/sub2api/sub2api && sudo chown sub2api:sub2api /opt/sub2api/sub2api && sudo systemctl restart sub2api`（注意数据库迁移为单向操作，如已执行新迁移需配合 SQL 备份恢复）。
+> 如需临时切回原二进制，可用原子替换恢复备份：`sudo install -m 0755 -o sub2api -g sub2api /opt/sub2api/sub2api.backup /opt/sub2api/sub2api.restore && sudo mv -f /opt/sub2api/sub2api.restore /opt/sub2api/sub2api && sudo systemctl restart sub2api`（注意数据库迁移为单向操作，如已执行新迁移需配合 SQL 备份恢复）。
 
 #### 2. 原通过官方 `docker-deploy.sh` / Docker Compose 部署
 

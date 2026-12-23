@@ -24,6 +24,9 @@ ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=/opt/sub2api
 
+# Environment
+Environment=DATA_DIR=/opt/sub2api
+
 # Environment - Server configuration
 # Modify these values to change listen address and port
 Environment=GIN_MODE=release
