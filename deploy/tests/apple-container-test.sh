@@ -31,10 +31,49 @@ export FAKE_CONTAINER_STATE="${STATE_DIR}"
 export PATH="${TEST_DIR}/fixtures/bin:${PATH}"
 export SUB2API_ENV_FILE="${ENV_FILE}"
 
+# Provide a lightweight JSON-only plutil shim when running tests on Linux CI
+# where macOS's /usr/bin/plutil is unavailable.
+if ! command -v plutil >/dev/null 2>&1; then
+    mkdir -p "${TEST_ROOT}/bin"
+    cat > "${TEST_ROOT}/bin/plutil" <<'EOF'
+#!/usr/bin/env python3
+import json
+import sys
+
+# Supports: plutil -extract <keypath> <json|raw> -o - -
+args = sys.argv[1:]
+if len(args) < 4 or args[0] != "-extract":
+    sys.exit(1)
+keypath, fmt = args[1], args[2]
+data = json.load(sys.stdin)
+cur = data
+for part in keypath.split("."):
+    if isinstance(cur, list):
+        cur = cur[int(part)]
+    elif isinstance(cur, dict):
+        cur = cur[part]
+    else:
+        sys.exit(1)
+if fmt == "json":
+    print(json.dumps(cur))
+elif fmt == "raw":
+    print(cur if isinstance(cur, str) else json.dumps(cur))
+else:
+    sys.exit(1)
+EOF
+    chmod +x "${TEST_ROOT}/bin/plutil"
+    export PATH="${TEST_ROOT}/bin:${PATH}"
+fi
+
 mkdir -p "${STATE_DIR}"
 
 "${SCRIPT}" init
-[[ "$(stat -f '%Lp' "${ENV_FILE}")" == "600" ]] || fail "init did not create a mode-600 env file"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    env_mode="$(stat -f '%Lp' "${ENV_FILE}")"
+else
+    env_mode="$(stat -c '%a' "${ENV_FILE}")"
+fi
+[[ "${env_mode}" == "600" ]] || fail "init did not create a mode-600 env file"
 grep -q '^POSTGRES_PASSWORD=change_this_secure_password$' "${ENV_FILE}" && fail "init retained the placeholder password"
 
 chmod 644 "${ENV_FILE}"
