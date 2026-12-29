@@ -407,7 +407,8 @@ export default {
       immediateBanOnHit: 'Immediate user ban on any risk hit',
       immediateBanOnHitHint: 'Disabled by default. When enabled, any risk-control hit (pre-block, keyword/hash block, or upstream cyber_policy / claude_safeguard / openai_safety / image_safety) immediately disables the triggering user account (admins and whitelisted users are exempt).',
       autoBanWhitelist: 'Auto-ban user whitelist',
-      autoBanWhitelistPlaceholder: 'One entry per line or comma-separated: email, user ID, or @domain.com\ne.g.\nalice@example.com\n42\n@security.example.com',
+      autoBanWhitelistPlaceholder:
+        "One entry per line or comma-separated: email, user ID, or {'@'}domain.com\ne.g.\nalice{'@'}example.com\n42\n{'@'}security.example.com",
       autoBanWhitelistHint: 'Matching users are exempt from both immediate ban and threshold-based auto-ban (audit logs are still recorded). Administrators and the global risk-control allowlist are always exempt.',
       fullContextTitle: 'Full Request Context (Traffic Audit)',
       fullContextLoading: 'Loading full context from hourly traffic audit logs...',

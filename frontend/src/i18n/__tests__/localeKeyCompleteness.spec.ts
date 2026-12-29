@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createI18n } from 'vue-i18n'
 
 import en from '../locales/en'
 import zh from '../locales/zh'
@@ -86,5 +87,29 @@ describe('locale key completeness', () => {
   it('contains every statically referenced production key', () => {
     expect(missingKeys(usedKeys, enKeys), 'English locale is missing referenced keys').toEqual([])
     expect(missingKeys(usedKeys, zhKeys), 'Chinese locale is missing referenced keys').toEqual([])
+  })
+
+  it('compiles all locale messages cleanly with vue-i18n (no unescaped @ or syntax errors)', () => {
+    for (const [locale, messages] of Object.entries({ en, zh })) {
+      const i18n = createI18n({
+        legacy: false,
+        locale,
+        fallbackLocale: locale,
+        messages: { [locale]: messages },
+        warnHtmlMessage: false,
+        missingWarn: false,
+        fallbackWarn: false
+      })
+      const failures: string[] = []
+      for (const key of flattenLeafKeys(messages)) {
+        try {
+          i18n.global.t(key)
+        } catch (err) {
+          failures.push(`${locale}.${key}: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      expect(failures, `${locale} has vue-i18n message compilation errors`).toEqual([])
+      expect(i18n.global.t('admin.riskControl.autoBanWhitelistPlaceholder')).toContain('@security.example.com')
+    }
   })
 })

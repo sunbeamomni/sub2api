@@ -407,7 +407,8 @@ export default {
       immediateBanOnHit: '风控命中立即禁用用户',
       immediateBanOnHitHint: '默认关闭。开启后，任意一次风控命中（前置审核、关键词/哈希拦截及上游 cyber_policy / claude_safeguard / openai_safety / image_safety）都会立即禁用发起请求的用户账号（管理员及下方白名单用户除外）。',
       autoBanWhitelist: '自动禁用用户白名单',
-      autoBanWhitelistPlaceholder: '每行或逗号分隔填写：用户邮箱、用户 ID 或 @域名后缀\n例如：\nalice@example.com\n42\n@security.example.com',
+      autoBanWhitelistPlaceholder:
+        "每行或逗号分隔填写：用户邮箱、用户 ID 或 {'@'}域名后缀\n例如：\nalice{'@'}example.com\n42\n{'@'}security.example.com",
       autoBanWhitelistHint: '命中白名单的用户不会触发立即禁用或累计阈值自动封禁（风控审计记录仍正常保留）。管理员账号与系统级风控白名单始终豁免。',
       fullContextTitle: '完整请求上下文（流量审计）',
       fullContextLoading: '正在从按小时流量审计文件检索完整上下文...',
