@@ -226,6 +226,10 @@ export default {
       "label": "Read site-wide usage details and user usage",
       "category": "Reports"
     },
+    "usage_dbilling_dread": {
+      "label": "Read monthly user billing details (including user email)",
+      "category": "Finance"
+    },
     "payment_dread": {
       "label": "Read all payment orders and reports",
       "category": "Finance"

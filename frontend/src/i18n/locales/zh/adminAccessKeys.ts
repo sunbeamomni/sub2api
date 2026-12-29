@@ -226,6 +226,10 @@ export default {
       "label": "读取全站用量明细及用户用量",
       "category": "报表"
     },
+    "usage_dbilling_dread": {
+      "label": "读取按月用户账单明细（含用户邮箱）",
+      "category": "财务"
+    },
     "payment_dread": {
       "label": "读取全站支付订单与报表",
       "category": "财务"
