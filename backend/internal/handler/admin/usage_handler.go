@@ -646,3 +646,20 @@ func (h *UsageHandler) CancelCleanupTask(c *gin.Context) {
 	logger.LegacyPrintf("handler.admin.usage", "[UsageCleanup] 清理任务已取消: task=%d operator=%d", taskID, subject.UserID)
 	response.Success(c, gin.H{"id": taskID, "status": service.UsageCleanupStatusCanceled})
 }
+
+// MonthlyBilling handles getting monthly per-user sparse daily USD billing (total_cost).
+// GET /api/v1/admin/usage/monthly-billing?month=YYYY-MM
+func (h *UsageHandler) MonthlyBilling(c *gin.Context) {
+	month := strings.TrimSpace(c.Query("month"))
+	if month == "" {
+		response.BadRequest(c, "month is required, use YYYY-MM")
+		return
+	}
+
+	report, err := h.usageService.GetMonthlyBilling(c.Request.Context(), month)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, report)
+}
