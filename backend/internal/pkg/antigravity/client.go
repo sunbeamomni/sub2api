@@ -13,12 +13,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/trafficaudit"
 )
 
 // ForbiddenError 表示上游返回 403 Forbidden
@@ -36,8 +38,10 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 	// 构建 URL，流式请求添加 ?alt=sse 参数
 	apiURL := fmt.Sprintf("%s/v1internal:%s", baseURL, action)
 	isStream := action == "streamGenerateContent"
+	var plainBody []byte
 	if isStream {
 		apiURL += "?alt=sse"
+		plainBody = body
 		var compressed bytes.Buffer
 		// 图片等大请求体每次重试都会重新压缩，用 BestSpeed 控制 CPU 开销
 		writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
@@ -58,6 +62,12 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 	if err != nil {
 		return nil, err
 	}
+	if isStream && trafficaudit.Active(ctx) {
+		req.Body = &auditedCompressedRequestBody{
+			ReadCloser: req.Body,
+			plain:      slices.Clone(plainBody),
+		}
+	}
 
 	// 基础 Headers（与 Antigravity-Manager 保持一致）
 	req.Header.Set("Content-Type", "application/json")
@@ -68,6 +78,15 @@ func NewAPIRequestWithURL(ctx context.Context, baseURL, action, accessToken stri
 	}
 
 	return req, nil
+}
+
+type auditedCompressedRequestBody struct {
+	io.ReadCloser
+	plain []byte
+}
+
+func (b *auditedCompressedRequestBody) TrafficAuditPlainBody() []byte {
+	return b.plain
 }
 
 // NewAPIRequest 使用默认 URL 创建 Antigravity API 请求（v1internal 端点）

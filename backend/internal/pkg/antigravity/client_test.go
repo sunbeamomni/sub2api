@@ -17,6 +17,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/trafficaudit"
+	"github.com/gin-gonic/gin"
 )
 
 const defaultFetchAvailableModelsBodyLimit int64 = 8 << 20
@@ -95,6 +98,53 @@ func TestNewAPIRequestWithURL_流式请求(t *testing.T) {
 	}
 	if string(decompressed) != string(body) {
 		t.Fatalf("解压后的请求体不匹配: got %s, want %s", decompressed, body)
+	}
+}
+
+func TestNewAPIRequestWithURL_流式请求保留审计明文(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	trafficaudit.Start(t.TempDir(), "test-node", nil)
+	trafficaudit.SetEnabled(true)
+	t.Cleanup(func() {
+		trafficaudit.SetEnabled(false)
+		trafficaudit.Close()
+	})
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	rec := trafficaudit.Begin(c)
+	if rec == nil {
+		t.Fatal("expected active traffic audit recorder")
+	}
+
+	body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hello audit"}]}]}`)
+	req, err := NewAPIRequestWithURL(c.Request.Context(), "https://example.com", "streamGenerateContent", "tok", body)
+	if err != nil {
+		t.Fatalf("创建请求失败: %v", err)
+	}
+
+	pb, ok := req.Body.(interface{ TrafficAuditPlainBody() []byte })
+	if !ok {
+		t.Fatal("流式请求在开启流量审计时应暴露 TrafficAuditPlainBody")
+	}
+	if string(pb.TrafficAuditPlainBody()) != string(body) {
+		t.Fatalf("审计明文不匹配: got %s, want %s", pb.TrafficAuditPlainBody(), body)
+	}
+
+	// Wire body must still be valid gzip containing the same payload.
+	reader, err := gzip.NewReader(bytes.NewReader(mustReadRequestBody(t, req)))
+	if err != nil {
+		t.Fatalf("读取 gzip 请求体失败: %v", err)
+	}
+	decompressed, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("解压请求体失败: %v", err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatalf("关闭 gzip reader 失败: %v", err)
+	}
+	if string(decompressed) != string(body) {
+		t.Fatalf("wire gzip 内容不匹配: got %s, want %s", decompressed, body)
 	}
 }
 

@@ -361,3 +361,93 @@ func TestTrafficAuditRecordsRelayRequestWithMaskingAndDedup(t *testing.T) {
 	assert.Equal(t, clientBody, rejected.ClientRequest.Body.Text)
 	assert.Equal(t, rejectedBody, rejected.ClientResponse.Body.Text)
 }
+
+func TestTrafficAuditDecompressesPreCompressedUpstreamRequestBodies(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	auditDir := filepath.Join(t.TempDir(), trafficaudit.DirName)
+	trafficaudit.Start(auditDir, "node-a", fixedLimits(trafficaudit.Limits{}))
+	trafficaudit.SetEnabled(true)
+	t.Cleanup(func() {
+		trafficaudit.SetEnabled(false)
+		trafficaudit.Close()
+	})
+
+	const (
+		plainGzipJSON = `{"contents":[{"role":"user","parts":[{"text":"antigravity gzip payload"}]}]}`
+		plainZstdJSON = `{"model":"gpt-5.3-codex","input":"zstd fallback payload"}`
+	)
+
+	var gzipBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzipBuf)
+	_, err := gw.Write([]byte(plainGzipJSON))
+	require.NoError(t, err)
+	require.NoError(t, gw.Close())
+
+	var zstdBuf bytes.Buffer
+	zw, err := zstd.NewWriter(&zstdBuf)
+	require.NoError(t, err)
+	_, err = zw.Write([]byte(plainZstdJSON))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+
+	engine := gin.New()
+	engine.POST("/test-compressed", func(c *gin.Context) {
+		rec := trafficaudit.Begin(c)
+		c.Next()
+		rec.Finish(c, trafficaudit.ClientMeta{RequestID: "req-comp-1"})
+	}, func(c *gin.Context) {
+		send := func(encoding string, wire []byte) {
+			req, reqErr := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, upstream.URL, bytes.NewReader(wire))
+			require.NoError(t, reqErr)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Content-Encoding", encoding)
+			call := trafficaudit.BeginUpstream(req.Context(), req, 1)
+			resp, doErr := http.DefaultClient.Do(req)
+			require.NoError(t, doErr)
+			call.Respond(resp)
+			_, _ = io.Copy(io.Discard, resp.Body)
+			require.NoError(t, resp.Body.Close())
+		}
+		// 1. Pre-compressed gzip request without TrafficAuditPlainBody (fallback decompression).
+		send("gzip", gzipBuf.Bytes())
+		// 2. Pre-compressed zstd request without TrafficAuditPlainBody (fallback decompression).
+		send("zstd", zstdBuf.Bytes())
+		// 3. Corrupt gzip payload falls back gracefully to raw bytes without error.
+		send("gzip", []byte{0x1f, 0x8b, 0xff, 0x00, 0xfe})
+
+		c.Data(http.StatusOK, "application/json", []byte(`{"ok":true}`))
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/test-compressed", strings.NewReader(`{"client":true}`))
+	engine.ServeHTTP(httptest.NewRecorder(), req)
+	trafficaudit.Close()
+
+	paths, err := filepath.Glob(filepath.Join(auditDir, "traffic-audit-node-a-*"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+
+	var rec trafficaudit.Record
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(readAuditFile(t, paths[0]))), &rec))
+	require.Len(t, rec.UpstreamCalls, 3)
+
+	// Gzip request decoded to readable UTF-8 JSON (NOT base64 binary!).
+	assert.Empty(t, rec.UpstreamCalls[0].RequestBody.Encoding)
+	assert.Equal(t, plainGzipJSON, rec.UpstreamCalls[0].RequestBody.Text)
+	assert.Equal(t, len(plainGzipJSON), rec.UpstreamCalls[0].RequestBody.Size)
+
+	// Zstd request decoded to readable UTF-8 JSON.
+	assert.Empty(t, rec.UpstreamCalls[1].RequestBody.Encoding)
+	assert.Equal(t, plainZstdJSON, rec.UpstreamCalls[1].RequestBody.Text)
+	assert.Equal(t, len(plainZstdJSON), rec.UpstreamCalls[1].RequestBody.Size)
+
+	// Corrupt gzip falls back gracefully to raw base64.
+	assert.Equal(t, "base64", rec.UpstreamCalls[2].RequestBody.Encoding)
+	assert.Equal(t, 5, rec.UpstreamCalls[2].RequestBody.Size)
+}

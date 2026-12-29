@@ -2,6 +2,7 @@ package trafficaudit
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"io"
 	"log/slog"
@@ -16,9 +17,16 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 )
 
-const ginContextKey = "traffic_audit_recorder"
+const (
+	ginContextKey = "traffic_audit_recorder"
+
+	// maxDecompressedAuditRequestBytes bounds fallback decompression of
+	// pre-compressed upstream request bodies (matching gateway max_body_size).
+	maxDecompressedAuditRequestBytes = 256 << 20
+)
 
 type recorderContextKey struct{}
 type plainRequestBodyContextKey struct{}
@@ -364,6 +372,7 @@ type UpstreamCall struct {
 	mu                    sync.Mutex
 	record                UpstreamRecord
 	customRequestIDHeader string
+	requestEncoding       string
 	start                 time.Time
 	end                   time.Time
 	request               bytes.Buffer
@@ -431,6 +440,7 @@ func BeginUpstream(ctx context.Context, req *http.Request, accountID int64) *Ups
 	} else if pb, ok := req.Body.(interface{ TrafficAuditPlainBody() []byte }); ok {
 		_, _ = call.request.Write(pb.TrafficAuditPlainBody())
 	} else {
+		call.requestEncoding = strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
 		switch {
 		case req.Body == nil || req.Body == http.NoBody:
 		case req.GetBody != nil:
@@ -503,12 +513,49 @@ func (u *UpstreamCall) snapshot() UpstreamRecord {
 	}
 	upstream.DurationMs = end.Sub(u.start).Milliseconds()
 	if u.request.Len() > 0 {
-		upstream.RequestBody = newBody(u.request.Bytes())
+		raw := u.request.Bytes()
+		if decoded, ok := decodeCompressedRequestBody(raw, u.requestEncoding); ok {
+			raw = decoded
+		}
+		upstream.RequestBody = newBody(raw)
 	}
 	if u.answered {
 		upstream.ResponseBody = newBody(u.response.Bytes())
 	}
 	return upstream
+}
+
+// decodeCompressedRequestBody transparently decompresses pre-compressed
+// upstream request bodies (such as Content-Encoding: gzip or zstd) when the
+// caller did not attach plaintext via WithPlainRequestBody / TrafficAuditPlainBody.
+// Falls back to the raw bytes on any error or size overflow.
+func decodeCompressedRequestBody(raw []byte, encoding string) ([]byte, bool) {
+	switch encoding {
+	case "gzip":
+		gr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, false
+		}
+		decoded, err := io.ReadAll(io.LimitReader(gr, maxDecompressedAuditRequestBytes+1))
+		closeErr := gr.Close()
+		if err != nil || closeErr != nil || len(decoded) > maxDecompressedAuditRequestBytes {
+			return nil, false
+		}
+		return decoded, true
+	case "zstd":
+		zr, err := zstd.NewReader(bytes.NewReader(raw), zstd.WithDecoderMaxMemory(128<<20))
+		if err != nil {
+			return nil, false
+		}
+		decoded, err := io.ReadAll(io.LimitReader(zr, maxDecompressedAuditRequestBytes+1))
+		zr.Close()
+		if err != nil || len(decoded) > maxDecompressedAuditRequestBytes {
+			return nil, false
+		}
+		return decoded, true
+	default:
+		return nil, false
+	}
 }
 
 type requestTee struct {
