@@ -12,6 +12,7 @@ const {
   searchAccounts,
   getStatus,
   listLogs,
+  getLogContext,
   getGroups,
   getProxies,
   testAPIKeys,
@@ -23,6 +24,7 @@ const {
   searchAccounts: vi.fn(),
   getStatus: vi.fn(),
   listLogs: vi.fn(),
+  getLogContext: vi.fn(),
   getGroups: vi.fn(),
   getProxies: vi.fn(),
   testAPIKeys: vi.fn(),
@@ -38,6 +40,7 @@ vi.mock('@/api/admin', () => ({
       searchAccounts,
       getStatus,
       listLogs,
+      getLogContext,
       testAPIKeys,
       deleteFlaggedHash: vi.fn(),
       clearFlaggedHashes: vi.fn(),
@@ -118,6 +121,9 @@ const baseConfig = (): ContentModerationConfig => ({
     type: 'all',
     models: [],
   },
+  cyber_policy_exclude_from_ban_count: false,
+  immediate_ban_on_hit: false,
+  auto_ban_whitelist_users: [],
 })
 
 const runtimeStatus = () => ({
@@ -204,6 +210,7 @@ describe('admin RiskControlView', () => {
     searchAccounts.mockReset()
     getStatus.mockReset()
     listLogs.mockReset()
+    getLogContext.mockReset()
     getGroups.mockReset()
     showError.mockReset()
     showSuccess.mockReset()
@@ -212,6 +219,7 @@ describe('admin RiskControlView', () => {
     getConfig.mockResolvedValue(baseConfig())
     getStatus.mockResolvedValue(runtimeStatus())
     listLogs.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    getLogContext.mockResolvedValue({ found: false, available: true })
     getGroups.mockResolvedValue([])
     getProxies.mockResolvedValue([])
     updateConfig.mockImplementation(async (payload: UpdateContentModerationConfig) => ({
@@ -674,6 +682,165 @@ describe('admin RiskControlView', () => {
         all_groups: false,
         group_ids: [1, 2],
         excluded_account_ids: [101, 202],
+      })
+    )
+    wrapper.unmount()
+  })
+
+  it('shows request_id and loads full traffic audit context with media in input detail dialog', async () => {
+    listLogs.mockResolvedValue({
+      items: [
+        {
+          id: 88,
+          request_id: 'gw_req_88',
+          user_id: 7,
+          user_email: 'kianchew.tan@example.com',
+          api_key_id: 3,
+          api_key_name: 'codex',
+          group_id: 1,
+          group_name: 'codex',
+          endpoint: '/v1/responses',
+          provider: 'openai',
+          model: 'gpt-6.2-sol',
+          mode: 'post_upstream',
+          action: 'cyber_policy',
+          flagged: true,
+          highest_category: 'cyber_policy',
+          highest_score: 1,
+          matched_keyword: '',
+          category_scores: {},
+          threshold_snapshot: {},
+          input_excerpt: 'short excerpt',
+          upstream_latency_ms: 900,
+          error: 'cyber_policy',
+          violation_count: 1,
+          auto_banned: false,
+          email_sent: false,
+          user_status: 'active',
+          queue_delay_ms: null,
+          created_at: '2026-12-28T07:07:52Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    getLogContext.mockResolvedValue({
+      found: true,
+      available: true,
+      matched_by: 'request_id',
+      source_file: 'traffic-audit-node-a-2026122815.jsonl.zst',
+      line_number: 12,
+      request_id: 'gw_req_88',
+      upstream_request_ids: ['req_upstream_88'],
+      messages: [
+        { role: 'instructions', label: 'instructions', text: 'Full system instructions' },
+        { role: 'user', text: 'Complete multi-turn prompt context' },
+      ],
+      media: [
+        {
+          id: 'media-1',
+          role: 'request',
+          name: 'image (sprite.png)',
+          mime_type: 'image/png',
+          size_bytes: 2048,
+          data_uri: 'data:image/png;base64,iVBORw0KGgo=',
+        },
+      ],
+      upstream_calls: [
+        {
+          attempt: 1,
+          account_name: 'openai-main',
+          account_platform: 'openai',
+          upstream_model: 'gpt-6.2-sol',
+          method: 'POST',
+          url: 'https://api.openai.com/v1/responses',
+          status: 400,
+          duration_ms: 900,
+          response_text: '{"code":"cyber_policy"}',
+        },
+      ],
+      raw_request_json: '{"input":"Complete multi-turn prompt context"}',
+    })
+
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: true,
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    await findButtonByText(wrapper, 'short excerpt').trigger('click')
+    await flushPromises()
+
+    expect(getLogContext).toHaveBeenCalledWith(88)
+    expect(wrapper.get('[data-test="input-detail-request-id"]').text()).toContain('gw_req_88')
+    expect(wrapper.get('[data-test="full-context-messages"]').text()).toContain('Full system instructions')
+    expect(wrapper.get('[data-test="full-context-messages"]').text()).toContain('Complete multi-turn prompt context')
+    expect(wrapper.get('[data-test="full-context-media-gallery"] img').attributes('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+    wrapper.unmount()
+  })
+
+  it('loads and saves immediate_ban_on_hit and auto_ban_whitelist_users under response settings', async () => {
+    getConfig.mockResolvedValue({
+      ...baseConfig(),
+      immediate_ban_on_hit: false,
+      auto_ban_whitelist_users: ['vip@example.com'],
+    })
+    updateConfig.mockImplementation(async (payload: UpdateContentModerationConfig) => ({
+      ...baseConfig(),
+      immediate_ban_on_hit: payload.immediate_ban_on_hit ?? false,
+      auto_ban_whitelist_users: payload.auto_ban_whitelist_users ?? [],
+    }))
+
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: {
+            props: ['modelValue'],
+            emits: ['update:modelValue'],
+            template: '<input type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" />',
+          },
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    await findButtonByText(wrapper, 'admin.riskControl.tabs.response').trigger('click')
+
+    const toggle = wrapper.get('[data-test="immediate-ban-toggle"]')
+    expect((toggle.element as HTMLInputElement).checked).toBe(false)
+    await toggle.setValue(true)
+
+    const whitelist = wrapper.get('[data-test="auto-ban-whitelist-input"]')
+    expect((whitelist.element as HTMLTextAreaElement).value).toBe('vip@example.com')
+    await whitelist.setValue('VIP@Example.com\n42, @sec.corp.com')
+
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+
+    expect(updateConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        immediate_ban_on_hit: true,
+        auto_ban_whitelist_users: ['vip@example.com', '42', '@sec.corp.com'],
       })
     )
     wrapper.unmount()

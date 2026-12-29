@@ -948,6 +948,24 @@
                 </div>
                 <Toggle v-model="configForm.cyber_policy_exclude_from_ban_count" />
               </div>
+              <div class="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50/50 p-4 dark:border-amber-900/50 dark:bg-amber-900/10 lg:col-span-2">
+                <div>
+                  <p class="text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.riskControl.immediateBanOnHit') }}</p>
+                  <p class="mt-1 text-xs text-gray-600 dark:text-gray-400">{{ t('admin.riskControl.immediateBanOnHitHint') }}</p>
+                </div>
+                <Toggle v-model="configForm.immediate_ban_on_hit" data-test="immediate-ban-toggle" />
+              </div>
+              <div class="lg:col-span-2">
+                <label class="input-label">{{ t('admin.riskControl.autoBanWhitelist') }}</label>
+                <textarea
+                  v-model="configForm.auto_ban_whitelist_text"
+                  rows="3"
+                  class="input font-mono text-sm"
+                  data-test="auto-ban-whitelist-input"
+                  :placeholder="t('admin.riskControl.autoBanWhitelistPlaceholder')"
+                />
+                <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.riskControl.autoBanWhitelistHint') }}</p>
+              </div>
               <div>
                 <label class="input-label">{{ t('admin.riskControl.banThreshold') }}</label>
                 <input v-model.number="configForm.ban_threshold" type="number" min="1" max="1000" class="input" />
@@ -1119,13 +1137,28 @@
         @close="closeInputDetail"
       >
         <div v-if="inputDetailRow" class="space-y-5">
-          <div class="text-sm break-words" data-test="audit-engine-meta">
-            <span class="font-medium">{{ t('admin.riskControl.auditSource') }}: </span>
-            <template v-if="inputDetailRow.engine_meta">
-              {{ engineLabel(inputDetailRow.engine_meta.engine) }} · {{ inputDetailRow.engine_meta.model || '-' }} · {{ inputDetailRow.engine_meta.rules_version || '-' }}
-              <span v-if="inputDetailRow.engine_meta.skipped_images"> · {{ t('admin.riskControl.skippedImages', { count: inputDetailRow.engine_meta.skipped_images }) }}</span>
-            </template>
-            <template v-else>{{ ['cyber_policy', 'claude_safeguard', 'image_safety', 'openai_safety', 'keyword_block', 'hash_block'].includes(inputDetailRow.action) ? '-' : t('admin.riskControl.legacyAuditSource') }}</template>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-sm break-words" data-test="audit-engine-meta">
+            <div>
+              <span class="font-medium">{{ t('admin.riskControl.auditSource') }}: </span>
+              <template v-if="inputDetailRow.engine_meta">
+                {{ engineLabel(inputDetailRow.engine_meta.engine) }} · {{ inputDetailRow.engine_meta.model || '-' }} · {{ inputDetailRow.engine_meta.rules_version || '-' }}
+                <span v-if="inputDetailRow.engine_meta.skipped_images"> · {{ t('admin.riskControl.skippedImages', { count: inputDetailRow.engine_meta.skipped_images }) }}</span>
+              </template>
+              <template v-else>{{ ['cyber_policy', 'claude_safeguard', 'image_safety', 'openai_safety', 'keyword_block', 'hash_block'].includes(inputDetailRow.action) ? '-' : t('admin.riskControl.legacyAuditSource') }}</template>
+            </div>
+            <div class="flex items-center gap-2" data-test="input-detail-request-id">
+              <span class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ t('admin.riskControl.requestId') }}:</span>
+              <code class="rounded bg-gray-100 px-2 py-0.5 font-mono text-xs text-gray-800 dark:bg-dark-700 dark:text-gray-200">{{ resolvedDetailRequestID || '-' }}</code>
+              <button
+                v-if="resolvedDetailRequestID"
+                type="button"
+                class="rounded border border-gray-200 px-2 py-0.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
+                data-test="copy-request-id-btn"
+                @click="copyText(resolvedDetailRequestID)"
+              >
+                {{ t('admin.riskControl.copy') }}
+              </button>
+            </div>
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div class="rounded-lg border border-gray-100 bg-gray-50 p-4 dark:border-dark-700 dark:bg-dark-800/70">
@@ -1177,11 +1210,252 @@
             <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.riskControl.inputDetailUpstreamError') }}</p>
             <pre class="mt-3 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-950 p-4 text-xs leading-6 text-gray-200 shadow-inner dark:bg-black/50">{{ inputDetailSecondaryError }}</pre>
           </div>
+
+          <!-- Full Request Context from Traffic Audit -->
+          <div
+            data-test="input-detail-full-context"
+            class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:border-dark-700 dark:bg-dark-800"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2">
+                <p class="text-sm font-semibold text-gray-900 dark:text-white">{{ t('admin.riskControl.fullContextTitle') }}</p>
+                <span
+                  v-if="inputDetailContext?.found && inputDetailContext.matched_by"
+                  class="rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
+                >
+                  {{ inputDetailContext.matched_by }}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
+                :disabled="inputDetailContextLoading"
+                @click="inputDetailRow && loadInputDetailContext(inputDetailRow)"
+              >
+                {{ t('admin.riskControl.fullContextReload') }}
+              </button>
+            </div>
+
+            <div v-if="inputDetailContextLoading" class="mt-3 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+              <Icon name="refresh" size="xs" class="animate-spin" />
+              <span>{{ t('admin.riskControl.fullContextLoading') }}</span>
+            </div>
+
+            <div v-else-if="inputDetailContextError" class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-300">
+              {{ inputDetailContextError }}
+            </div>
+
+            <div v-else-if="inputDetailContext && inputDetailContext.found" class="mt-3 space-y-4">
+              <div class="flex flex-wrap gap-x-4 gap-y-1.5 rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600 dark:bg-dark-900/60 dark:text-gray-300">
+                <span v-if="inputDetailContext.source_file">
+                  <strong>{{ t('admin.riskControl.fullContextSource') }}:</strong>
+                  <code class="ml-1 font-mono">{{ inputDetailContext.source_file }}:{{ inputDetailContext.line_number }}</code>
+                </span>
+                <span v-if="inputDetailContext.client_ip">
+                  <strong>IP:</strong> {{ inputDetailContext.client_ip }}
+                </span>
+                <span v-if="inputDetailContext.api_key_name">
+                  <strong>Key:</strong> {{ inputDetailContext.api_key_name }} ({{ inputDetailContext.api_key_masked || '-' }})
+                </span>
+                <span v-if="inputDetailContext.duration_ms">
+                  <strong>{{ inputDetailContext.duration_ms }} ms</strong>
+                </span>
+                <span v-if="inputDetailContext.upstream_request_ids && inputDetailContext.upstream_request_ids.length > 0" class="flex items-center gap-1">
+                  <strong>{{ t('admin.riskControl.fullContextUpstreamIds') }}:</strong>
+                  <code class="font-mono">{{ inputDetailContext.upstream_request_ids.join(', ') }}</code>
+                </span>
+              </div>
+
+              <p v-if="inputDetailContext.truncated" class="text-xs text-amber-600 dark:text-amber-400">
+                {{ t('admin.riskControl.fullContextTruncated') }}
+              </p>
+
+              <!-- Extracted Media Gallery -->
+              <div v-if="inputDetailContext.media && inputDetailContext.media.length > 0" class="space-y-2" data-test="full-context-media-gallery">
+                <p class="text-xs font-semibold text-gray-700 dark:text-gray-300">
+                  {{ t('admin.riskControl.fullContextMedia', { count: inputDetailContext.media.length }) }}
+                </p>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div
+                    v-for="media in inputDetailContext.media"
+                    :key="media.id"
+                    class="rounded-lg border border-gray-200 bg-gray-50 p-2.5 dark:border-dark-700 dark:bg-dark-900/60"
+                  >
+                    <div class="flex items-center justify-between gap-2 text-xs">
+                      <span class="truncate font-medium text-gray-800 dark:text-gray-200" :title="media.name">{{ media.name }}</span>
+                      <span class="flex-shrink-0 text-gray-500">{{ formatMediaSize(media.size_bytes) }}</span>
+                    </div>
+                    <img
+                      v-if="media.data_uri"
+                      :src="media.data_uri"
+                      :alt="media.name"
+                      class="mt-2 max-h-48 w-full cursor-pointer rounded border border-gray-200 object-contain bg-black/5 dark:border-dark-700"
+                      @click="previewMedia = media"
+                    />
+                    <p v-else class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                      {{ media.mime_type }} · {{ media.omitted || '-' }}
+                    </p>
+                    <div v-if="media.data_uri" class="mt-2 flex justify-end">
+                      <a
+                        :href="media.data_uri"
+                        :download="mediaDownloadName(media)"
+                        class="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+                      >
+                        {{ t('admin.riskControl.fullContextDownloadMedia') }}
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Context Tabs -->
+              <div class="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-2 dark:border-dark-700">
+                <button
+                  type="button"
+                  class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                  :class="inputDetailContextTab === 'messages' ? 'bg-primary-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-200'"
+                  @click="inputDetailContextTab = 'messages'"
+                >
+                  {{ t('admin.riskControl.fullContextTabMessages', { count: inputDetailContext.messages?.length ?? 0 }) }}
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                  :class="inputDetailContextTab === 'upstream' ? 'bg-primary-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-200'"
+                  @click="inputDetailContextTab = 'upstream'"
+                >
+                  {{ t('admin.riskControl.fullContextTabUpstream', { count: inputDetailContext.upstream_calls?.length ?? 0 }) }}
+                </button>
+                <button
+                  type="button"
+                  class="rounded-md px-2.5 py-1 text-xs font-medium transition-colors"
+                  :class="inputDetailContextTab === 'raw' ? 'bg-primary-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-dark-700 dark:text-gray-200'"
+                  @click="inputDetailContextTab = 'raw'"
+                >
+                  {{ t('admin.riskControl.fullContextTabRaw') }}
+                </button>
+              </div>
+
+              <!-- Tab 1: Full Conversation Messages -->
+              <div v-if="inputDetailContextTab === 'messages'" class="max-h-[460px] space-y-3 overflow-y-auto pr-1" data-test="full-context-messages">
+                <template v-if="inputDetailContext.messages && inputDetailContext.messages.length > 0">
+                  <div
+                    v-for="(msg, idx) in inputDetailContext.messages"
+                    :key="idx"
+                    class="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-dark-700 dark:bg-dark-900/50"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-2">
+                        <span class="inline-flex rounded px-2 py-0.5 text-xs font-semibold uppercase" :class="contextRoleBadgeClass(msg.role)">
+                          {{ msg.role }}
+                        </span>
+                        <span v-if="msg.label && msg.label !== msg.role" class="font-mono text-xs text-gray-500 dark:text-gray-400">
+                          {{ msg.label }}
+                        </span>
+                      </div>
+                      <span class="text-xs text-gray-400">#{{ idx + 1 }}</span>
+                    </div>
+                    <pre v-if="msg.text" class="mt-2 max-h-[320px] overflow-auto whitespace-pre-wrap break-words rounded bg-gray-950 p-3 text-xs leading-5 text-gray-100 dark:bg-black/60">{{ msg.text }}</pre>
+                    <div v-if="msg.media_ids && msg.media_ids.length > 0" class="mt-2 flex flex-wrap gap-1.5">
+                      <span
+                        v-for="mid in msg.media_ids"
+                        :key="mid"
+                        class="rounded bg-sky-100 px-2 py-0.5 font-mono text-xs text-sky-700 dark:bg-sky-900/30 dark:text-sky-300"
+                      >
+                        {{ mid }}
+                      </span>
+                    </div>
+                  </div>
+                </template>
+                <p v-else class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.riskControl.fullContextNoMessages') }}</p>
+              </div>
+
+              <!-- Tab 2: Upstream Calls & Responses -->
+              <div v-else-if="inputDetailContextTab === 'upstream'" class="max-h-[460px] space-y-3 overflow-y-auto pr-1">
+                <div
+                  v-for="call in inputDetailContext.upstream_calls || []"
+                  :key="call.attempt"
+                  class="rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs dark:border-dark-700 dark:bg-dark-900/50"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-semibold text-gray-800 dark:text-gray-100">
+                      Attempt #{{ call.attempt }} · HTTP {{ call.status || '-' }} · {{ call.duration_ms }} ms
+                    </span>
+                    <span class="text-gray-500 dark:text-gray-400">
+                      {{ call.account_name || '-' }} ({{ call.account_platform || '-' }}) · {{ call.upstream_model || '-' }}
+                    </span>
+                  </div>
+                  <p class="mt-1 break-all font-mono text-gray-500 dark:text-gray-400">{{ call.method }} {{ call.url }}</p>
+                  <p v-if="call.error" class="mt-1 text-red-600 dark:text-red-400">{{ call.error }}</p>
+                  <pre v-if="call.response_text" class="mt-2 max-h-[260px] overflow-auto whitespace-pre-wrap break-words rounded bg-gray-950 p-3 text-xs leading-5 text-gray-100 dark:bg-black/60">{{ call.response_text }}</pre>
+                </div>
+              </div>
+
+              <!-- Tab 3: Raw Request JSON -->
+              <div v-else class="space-y-2">
+                <div class="flex justify-end">
+                  <button
+                    type="button"
+                    class="rounded border border-gray-200 px-2 py-0.5 text-xs text-gray-600 hover:bg-gray-100 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
+                    @click="copyText(inputDetailContext.raw_request_json || '')"
+                  >
+                    {{ t('admin.riskControl.copy') }}
+                  </button>
+                </div>
+                <pre class="max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-950 p-3 text-xs leading-5 text-gray-100 dark:bg-black/60">{{ inputDetailContext.raw_request_json || '-' }}</pre>
+              </div>
+            </div>
+
+            <div v-else-if="inputDetailContext && !inputDetailContext.found" class="mt-3 space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600 dark:border-dark-700 dark:bg-dark-900/50 dark:text-gray-300">
+              <p class="font-medium">{{ t('admin.riskControl.fullContextNotFound') }}</p>
+              <p v-if="inputDetailContext.message" class="text-gray-500 dark:text-gray-400">{{ inputDetailContext.message }}</p>
+              <div v-if="s3FallbackCommand" class="pt-1">
+                <p class="text-gray-500 dark:text-gray-400">{{ t('admin.riskControl.fullContextS3Hint') }}</p>
+                <div class="mt-1 flex items-center gap-2">
+                  <code class="flex-1 overflow-x-auto rounded bg-gray-950 px-2.5 py-1.5 font-mono text-xs text-gray-100">{{ s3FallbackCommand }}</code>
+                  <button
+                    type="button"
+                    class="flex-shrink-0 rounded border border-gray-300 px-2 py-1 text-xs font-medium hover:bg-gray-100 dark:border-dark-600 dark:hover:bg-dark-700"
+                    @click="copyText(s3FallbackCommand)"
+                  >
+                    {{ t('admin.riskControl.copy') }}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
         <template #footer>
           <div class="flex justify-end">
             <button type="button" class="btn btn-secondary" @click="closeInputDetail">{{ t('common.close') }}</button>
+          </div>
+        </template>
+      </BaseDialog>
+
+      <!-- Lightbox preview for extracted media -->
+      <BaseDialog
+        :show="previewMedia !== null"
+        :title="previewMedia?.name || ''"
+        width="wide"
+        @close="previewMedia = null"
+      >
+        <div v-if="previewMedia?.data_uri" class="flex flex-col items-center gap-3">
+          <img :src="previewMedia.data_uri" :alt="previewMedia.name" class="max-h-[75vh] max-w-full rounded object-contain" />
+        </div>
+        <template #footer>
+          <div class="flex justify-end gap-2">
+            <a
+              v-if="previewMedia?.data_uri"
+              :href="previewMedia.data_uri"
+              :download="mediaDownloadName(previewMedia)"
+              class="btn btn-primary"
+            >
+              {{ t('admin.riskControl.fullContextDownloadMedia') }}
+            </a>
+            <button type="button" class="btn btn-secondary" @click="previewMedia = null">
+              {{ t('admin.riskControl.fullContextPreviewClose') }}
+            </button>
           </div>
         </template>
       </BaseDialog>
@@ -1215,6 +1489,8 @@ import type {
   KeywordBlockingMode,
   ModerationMode,
   ModerationEngine,
+  TrafficAuditContextMedia,
+  TrafficAuditContextView,
   UpdateModerationEngineConfig,
   UpdateContentModerationConfig,
 } from '@/api/admin/riskControl'
@@ -1330,6 +1606,8 @@ const configForm = reactive({
   email_on_hit: true,
   auto_ban_enabled: true,
   cyber_policy_exclude_from_ban_count: false,
+  immediate_ban_on_hit: false,
+  auto_ban_whitelist_text: '',
   ban_threshold: 10,
   violation_window_hours: 720,
   hit_retention_days: 180,
@@ -1878,6 +2156,10 @@ function applyConfig(config: ContentModerationConfig) {
   configForm.email_on_hit = config.email_on_hit ?? true
   configForm.auto_ban_enabled = config.auto_ban_enabled ?? true
   configForm.cyber_policy_exclude_from_ban_count = config.cyber_policy_exclude_from_ban_count ?? false
+  configForm.immediate_ban_on_hit = config.immediate_ban_on_hit ?? false
+  configForm.auto_ban_whitelist_text = Array.isArray(config.auto_ban_whitelist_users)
+    ? config.auto_ban_whitelist_users.join('\n')
+    : ''
   configForm.ban_threshold = config.ban_threshold || 10
   configForm.violation_window_hours = config.violation_window_hours || 720
   configForm.hit_retention_days = config.hit_retention_days || 180
@@ -1973,6 +2255,8 @@ async function saveConfig() {
       email_on_hit: configForm.email_on_hit,
       auto_ban_enabled: configForm.auto_ban_enabled,
       cyber_policy_exclude_from_ban_count: configForm.cyber_policy_exclude_from_ban_count,
+      immediate_ban_on_hit: configForm.immediate_ban_on_hit,
+      auto_ban_whitelist_users: parseAutoBanWhitelist(configForm.auto_ban_whitelist_text),
       ban_threshold: Number(configForm.ban_threshold) || 10,
       violation_window_hours: Number(configForm.violation_window_hours) || 720,
       hit_retention_days: Number(configForm.hit_retention_days) || 180,
@@ -2045,12 +2329,137 @@ function inputSummaryText(row: ContentModerationLog): string {
   return row.input_excerpt || row.error || '-'
 }
 
+const inputDetailContext = ref<TrafficAuditContextView | null>(null)
+const inputDetailContextLoading = ref(false)
+const inputDetailContextError = ref('')
+const inputDetailContextTab = ref<'messages' | 'upstream' | 'raw'>('messages')
+const previewMedia = ref<TrafficAuditContextMedia | null>(null)
+let inputDetailContextSeq = 0
+
+const resolvedDetailRequestID = computed(() => {
+  return (
+    inputDetailRow.value?.request_id?.trim() ||
+    inputDetailContext.value?.request_id?.trim() ||
+    inputDetailContext.value?.upstream_request_ids?.[0] ||
+    ''
+  )
+})
+
+const s3FallbackCommand = computed(() => {
+  const row = inputDetailRow.value
+  if (!row) return ''
+  const timeArg = formatDateTime(row.created_at)
+  const reqID = resolvedDetailRequestID.value
+  const parts = ['python3 extract-traffic-audit-media.py']
+  if (reqID) {
+    parts.push(`"${reqID}"`)
+  } else if (!row.user_email) {
+    const fallbackQuery = row.model || row.endpoint || ''
+    if (fallbackQuery) {
+      parts.push(`"${fallbackQuery}"`)
+    }
+  }
+  parts.push(`--time "${timeArg}"`)
+  if (!reqID) {
+    parts.push('--window 60')
+  }
+  if (row.user_email) {
+    parts.push(`--user "${row.user_email}"`)
+  }
+  parts.push('--source s3 --env /opt/log-backup/.env')
+  return parts.join(' ')
+})
+
+async function loadInputDetailContext(row: ContentModerationLog) {
+  const seq = ++inputDetailContextSeq
+  inputDetailContextLoading.value = true
+  inputDetailContextError.value = ''
+  inputDetailContext.value = null
+  inputDetailContextTab.value = 'messages'
+  try {
+    if (typeof adminAPI.riskControl.getLogContext !== 'function') {
+      return
+    }
+    const view = await adminAPI.riskControl.getLogContext(row.id)
+    if (seq !== inputDetailContextSeq) return
+    inputDetailContext.value = view
+  } catch (err: unknown) {
+    if (seq !== inputDetailContextSeq) return
+    inputDetailContextError.value = extractApiErrorMessage(err, t('admin.riskControl.fullContextLoadFailed'))
+  } finally {
+    if (seq === inputDetailContextSeq) {
+      inputDetailContextLoading.value = false
+    }
+  }
+}
+
 function openInputDetail(row: ContentModerationLog) {
   inputDetailRow.value = row
+  previewMedia.value = null
+  void loadInputDetailContext(row)
 }
 
 function closeInputDetail() {
+  inputDetailContextSeq++
   inputDetailRow.value = null
+  inputDetailContext.value = null
+  inputDetailContextError.value = ''
+  inputDetailContextLoading.value = false
+  previewMedia.value = null
+}
+
+async function copyText(text: string) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    appStore.showSuccess(t('admin.riskControl.copied'))
+  } catch {
+    appStore.showError(t('common.copyFailed'))
+  }
+}
+
+function formatMediaSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
+}
+
+function mediaDownloadName(media: TrafficAuditContextMedia): string {
+  const ext = media.mime_type.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'bin'
+  const base = (media.name || media.id).replace(/[^a-zA-Z0-9._-]/g, '_')
+  return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base}.${ext}`
+}
+
+function contextRoleBadgeClass(role: string): string {
+  switch (role) {
+    case 'system':
+    case 'instructions':
+    case 'developer':
+      return 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300'
+    case 'user':
+    case 'prompt':
+    case 'form':
+      return 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-300'
+    case 'assistant':
+      return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+    case 'reasoning':
+      return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+    default:
+      return 'bg-gray-200 text-gray-700 dark:bg-dark-700 dark:text-gray-200'
+  }
+}
+
+function parseAutoBanWhitelist(value: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of value.split(/[\r\n,;\s]+/)) {
+    const item = part.trim().toLowerCase()
+    if (!item || seen.has(item)) continue
+    seen.add(item)
+    out.push(item)
+  }
+  return out
 }
 
 async function unbanUser(row: ContentModerationLog) {

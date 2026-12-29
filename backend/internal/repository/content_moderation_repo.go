@@ -192,6 +192,92 @@ LIMIT $`+fmt.Sprint(len(queryArgs)-1)+` OFFSET $`+fmt.Sprint(len(queryArgs)),
 	return items, paginationResultFromTotal(total, params), nil
 }
 
+func (r *contentModerationRepository) GetLogByID(ctx context.Context, id int64) (*service.ContentModerationLog, error) {
+	if r == nil || r.db == nil || id <= 0 {
+		return nil, nil
+	}
+	var item service.ContentModerationLog
+	var userID, apiKeyID, groupID, latency, queueDelay sql.NullInt64
+	var scoresRaw, thresholdsRaw, engineRaw []byte
+	err := r.db.QueryRowContext(ctx, `
+SELECT
+    l.id, l.request_id, l.user_id, l.user_email, l.api_key_id, l.api_key_name, l.group_id, l.group_name,
+    l.endpoint, l.provider, l.model, l.mode, l.action, l.flagged, l.highest_category, l.highest_score,
+    l.category_scores, l.threshold_snapshot, l.input_excerpt, l.upstream_latency_ms, l.error,
+    l.violation_count, l.auto_banned, l.email_sent, COALESCE(u.status, ''), l.queue_delay_ms, l.matched_keyword, l.created_at, l.engine_meta
+FROM content_moderation_logs l
+LEFT JOIN users u ON u.id = l.user_id
+WHERE l.id = $1`,
+		id,
+	).Scan(
+		&item.ID,
+		&item.RequestID,
+		&userID,
+		&item.UserEmail,
+		&apiKeyID,
+		&item.APIKeyName,
+		&groupID,
+		&item.GroupName,
+		&item.Endpoint,
+		&item.Provider,
+		&item.Model,
+		&item.Mode,
+		&item.Action,
+		&item.Flagged,
+		&item.HighestCategory,
+		&item.HighestScore,
+		&scoresRaw,
+		&thresholdsRaw,
+		&item.InputExcerpt,
+		&latency,
+		&item.Error,
+		&item.ViolationCount,
+		&item.AutoBanned,
+		&item.EmailSent,
+		&item.UserStatus,
+		&queueDelay,
+		&item.MatchedKeyword,
+		&item.CreatedAt,
+		&engineRaw,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get content moderation log by id: %w", err)
+	}
+	if userID.Valid {
+		v := userID.Int64
+		item.UserID = &v
+	}
+	if apiKeyID.Valid {
+		v := apiKeyID.Int64
+		item.APIKeyID = &v
+	}
+	if groupID.Valid {
+		v := groupID.Int64
+		item.GroupID = &v
+	}
+	if latency.Valid {
+		v := int(latency.Int64)
+		item.UpstreamLatencyMS = &v
+	}
+	if queueDelay.Valid {
+		v := int(queueDelay.Int64)
+		item.QueueDelayMS = &v
+	}
+	item.CategoryScores = map[string]float64{}
+	_ = json.Unmarshal(scoresRaw, &item.CategoryScores)
+	item.ThresholdSnapshot = map[string]float64{}
+	_ = json.Unmarshal(thresholdsRaw, &item.ThresholdSnapshot)
+	if len(engineRaw) > 0 {
+		if err := json.Unmarshal(engineRaw, &item.EngineMeta); err != nil {
+			return nil, fmt.Errorf("decode moderation engine metadata: %w", err)
+		}
+	}
+	return &item, nil
+}
+
 func (r *contentModerationRepository) CountFlaggedByUserSince(ctx context.Context, userID int64, since time.Time, excludeCyberPolicy bool) (int, error) {
 	if userID <= 0 {
 		return 0, nil

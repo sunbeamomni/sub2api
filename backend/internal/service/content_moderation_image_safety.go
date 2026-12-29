@@ -154,8 +154,25 @@ func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, i
 		Error:           trimRunes(redactContentModerationSecrets(formatImageSafetyUpstreamDetail(in)), maxFlaggedModerationExcerptRunes),
 		CreatedAt:       time.Now(),
 	}
+	_, allowlisted := runtimeSnapshot.allowlistedUsers[in.UserID]
+	cfg := runtimeSnapshot.config
+	autoBanned := false
+	if cfg != nil && cfg.ImmediateBanOnHit && !allowlisted {
+		autoBanned = s.applyFlaggedAccountSideEffects(ctx, cfg, log)
+	}
+	logPersisted := true
 	if err := s.repo.CreateLog(ctx, log); err != nil {
+		logPersisted = false
 		slog.Warn("content_moderation.image_safety_create_log_failed", "user_id", in.UserID, "endpoint", in.Endpoint, "error", err)
+	}
+	if autoBanned && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
+		if err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
+			slog.Warn("content_moderation.image_safety_ban_email_failed", "user_id", in.UserID, "error", err)
+		} else if logPersisted {
+			if err := s.repo.UpdateLogEmailSent(ctx, log.ID, true); err != nil {
+				slog.Warn("content_moderation.image_safety_update_email_sent_failed", "log_id", log.ID, "error", err)
+			}
+		}
 	}
 }
 

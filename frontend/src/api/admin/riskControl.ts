@@ -67,6 +67,8 @@ export interface ContentModerationConfig {
   keyword_blocking_mode: KeywordBlockingMode
   model_filter: ContentModerationModelFilter
   cyber_policy_exclude_from_ban_count: boolean
+  immediate_ban_on_hit: boolean
+  auto_ban_whitelist_users: string[]
 }
 
 export type ContentModerationAPIKeyStatusValue = 'unknown' | 'ok' | 'error' | 'frozen'
@@ -153,6 +155,8 @@ export interface UpdateContentModerationConfig {
   keyword_blocking_mode?: KeywordBlockingMode
   model_filter?: ContentModerationModelFilter
   cyber_policy_exclude_from_ban_count?: boolean
+  immediate_ban_on_hit?: boolean
+  auto_ban_whitelist_users?: string[]
 }
 
 export interface ContentModerationRuntimeStatus {
@@ -271,6 +275,72 @@ export interface ClearFlaggedHashesResponse {
   deleted: number
 }
 
+export interface TrafficAuditContextMessage {
+  role: string
+  label?: string
+  text?: string
+  media_ids?: string[]
+  truncated?: boolean
+}
+
+export interface TrafficAuditContextMedia {
+  id: string
+  role: string
+  name: string
+  mime_type: string
+  size_bytes: number
+  data_uri?: string
+  omitted?: string
+}
+
+export interface TrafficAuditContextUpstreamCall {
+  attempt: number
+  account_id?: number
+  account_name?: string
+  account_platform?: string
+  upstream_model?: string
+  method: string
+  url: string
+  status?: number
+  duration_ms: number
+  error?: string
+  response_text?: string
+}
+
+export interface TrafficAuditContextView {
+  found: boolean
+  available: boolean
+  audit_dir?: string
+  message?: string
+  matched_by?: string
+  source_file?: string
+  line_number?: number
+  node?: string
+  time?: string
+  start_time?: string
+  duration_ms?: number
+  request_id?: string
+  client_request_id?: string
+  upstream_request_ids?: string[]
+  user_email?: string
+  username?: string
+  api_key_name?: string
+  api_key_masked?: string
+  group_name?: string
+  platform?: string
+  client_ip?: string
+  method?: string
+  path?: string
+  model?: string
+  status?: number
+  messages?: TrafficAuditContextMessage[]
+  media?: TrafficAuditContextMedia[]
+  upstream_calls?: TrafficAuditContextUpstreamCall[]
+  raw_request_json?: string
+  raw_response_text?: string
+  truncated?: boolean
+}
+
 export async function getConfig(): Promise<ContentModerationConfig> {
   const { data } = await apiClient.get<ContentModerationConfig>('/admin/risk-control/config')
   return data
@@ -321,6 +391,11 @@ export async function listLogs(
   return data
 }
 
+export async function getLogContext(logID: number): Promise<TrafficAuditContextView> {
+  const { data } = await apiClient.get<TrafficAuditContextView>(`/admin/risk-control/logs/${logID}/context`)
+  return data
+}
+
 export async function unbanUser(userID: number): Promise<ContentModerationUnbanUserResponse> {
   const { data } = await apiClient.post<ContentModerationUnbanUserResponse>(
     `/admin/risk-control/users/${userID}/unban`
@@ -347,6 +422,7 @@ export const riskControlAPI = {
   getStatus,
   testAPIKeys,
   listLogs,
+  getLogContext,
   unbanUser,
   deleteFlaggedHash,
   clearFlaggedHashes,

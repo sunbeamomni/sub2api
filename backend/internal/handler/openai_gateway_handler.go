@@ -5388,7 +5388,13 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 	c.Set(cyberPolicyRecordedKey, true)
 	model = clientRequestedModel(c, model)
 
-	requestID := c.Writer.Header().Get("X-Request-Id")
+	requestID := ""
+	if c.Request != nil {
+		requestID = contentModerationRequestID(c.Request.Context())
+	}
+	if requestID == "" {
+		requestID = c.Writer.Header().Get("X-Request-Id")
+	}
 	var userID, apiKeyID int64
 	var userEmail, apiKeyName, groupName string
 	var groupID *int64

@@ -754,7 +754,7 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 	if logOnly {
 		log.Mode = ContentModerationModeCyberLogOnly
 	}
-	if !logOnly && !cfg.CyberPolicyExcludeFromBanCount {
+	if !logOnly && (cfg.ImmediateBanOnHit || !cfg.CyberPolicyExcludeFromBanCount) {
 		autoBanned = s.applyFlaggedAccountSideEffects(ctx, cfg, log)
 	}
 	log.EmailSent = false

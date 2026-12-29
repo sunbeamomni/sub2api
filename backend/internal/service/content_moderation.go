@@ -179,6 +179,13 @@ type ContentModerationConfig struct {
 	// CountFlaggedByUserSince 中被排除（生图 image_safety 始终仅留证不计入封号）。
 	// 默认 false（计入，与默认封号策略一致；旧配置 JSON 无此字段时反序列化为 false）。
 	CyberPolicyExcludeFromBanCount bool `json:"cyber_policy_exclude_from_ban_count"`
+	// ImmediateBanOnHit 为 true 时，任意风控审计命中（前置内容审计、关键词/哈希拦截、
+	// 上游 cyber_policy / claude_safeguard / openai_safety / image_safety）均 1 次立即禁用用户账号；
+	// 默认 false（关闭）。管理员账号、AutoBanWhitelistUsers 及全局风控白名单用户豁免。
+	ImmediateBanOnHit bool `json:"immediate_ban_on_hit"`
+	// AutoBanWhitelistUsers 为自动禁用白名单（支持用户 ID、完整邮箱或 @域名后缀）；
+	// 命中白名单的用户不触发立即禁用与累计阈值自动封禁，仍正常记录风控审计日志。
+	AutoBanWhitelistUsers []string `json:"auto_ban_whitelist_users,omitempty"`
 }
 
 type ContentModerationConfigView struct {
@@ -218,6 +225,8 @@ type ContentModerationConfigView struct {
 	KeywordBlockingMode            string                                  `json:"keyword_blocking_mode"`
 	ModelFilter                    ContentModerationModelFilter            `json:"model_filter"`
 	CyberPolicyExcludeFromBanCount bool                                    `json:"cyber_policy_exclude_from_ban_count"`
+	ImmediateBanOnHit              bool                                    `json:"immediate_ban_on_hit"`
+	AutoBanWhitelistUsers          []string                                `json:"auto_ban_whitelist_users"`
 }
 
 type ContentModerationAPIKeyStatus struct {
@@ -316,6 +325,8 @@ type UpdateContentModerationConfigInput struct {
 	KeywordBlockingMode            *string                       `json:"keyword_blocking_mode"`
 	ModelFilter                    *ContentModerationModelFilter `json:"model_filter"`
 	CyberPolicyExcludeFromBanCount *bool                         `json:"cyber_policy_exclude_from_ban_count"`
+	ImmediateBanOnHit              *bool                         `json:"immediate_ban_on_hit"`
+	AutoBanWhitelistUsers          *[]string                     `json:"auto_ban_whitelist_users"`
 }
 
 type ContentModerationModelFilter struct {
@@ -772,6 +783,12 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 	if input.CyberPolicyExcludeFromBanCount != nil {
 		cfg.CyberPolicyExcludeFromBanCount = *input.CyberPolicyExcludeFromBanCount
 	}
+	if input.ImmediateBanOnHit != nil {
+		cfg.ImmediateBanOnHit = *input.ImmediateBanOnHit
+	}
+	if input.AutoBanWhitelistUsers != nil {
+		cfg.AutoBanWhitelistUsers = normalizeAutoBanWhitelistUsers(*input.AutoBanWhitelistUsers)
+	}
 	// Legacy flat updates target the selected engine; explicit profiles preserve both drafts.
 	if err := s.updateEngineProfile(ctx, cfg, cfg.Engine, UpdateContentModerationEngineInput{
 		BaseURL: input.BaseURL, Model: input.Model, ProxyID: input.ProxyID, APIKey: input.APIKey,
@@ -1082,7 +1099,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			}
 			scores := map[string]float64{"hash": 1.0}
 			log := s.buildLog(input, cfg, ContentModerationActionHashBlock, true, "hash", 1.0, scores, content.ExcerptText(), nil, nil, "")
-			s.enqueueRecord(input, cfg, log, hashText, false, false)
+			s.enqueueRecord(input, cfg, log, hashText, false, cfg.ImmediateBanOnHit && !input.riskControlLogOnly)
 			return &ContentModerationDecision{
 				Allowed:    false,
 				Blocked:    true,
@@ -2283,7 +2300,12 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 	}
 	log.ViolationCount = count
 	autoBanJustApplied := false
-	if cfg.AutoBanEnabled && cfg.BanThreshold > 0 && count >= cfg.BanThreshold && s.userRepo != nil {
+	shouldBan := cfg.ImmediateBanOnHit || (cfg.AutoBanEnabled && cfg.BanThreshold > 0 && count >= cfg.BanThreshold)
+	if shouldBan && s.userRepo != nil {
+		if isAutoBanWhitelisted(cfg, *log.UserID, log.UserEmail) {
+			slog.Info("content_moderation.autoban_skipped_whitelist", "user_id", *log.UserID, "user_email", log.UserEmail, "action", log.Action)
+			return false
+		}
 		user, err := s.userRepo.GetByID(ctx, *log.UserID)
 		if err != nil {
 			slog.Warn("content_moderation.ban_get_user_failed", "user_id", *log.UserID, "error", err)
@@ -2292,6 +2314,10 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 		if user.IsAdmin() {
 			slog.Warn("content_moderation.autoban_skipped_admin", "user_id", *log.UserID, "role", user.Role, "count", count, "threshold", cfg.BanThreshold)
 			// TODO: Disable the triggering API key instead when API key mutation is available here.
+			return false
+		}
+		if isAutoBanWhitelisted(cfg, user.ID, user.Email) {
+			slog.Info("content_moderation.autoban_skipped_whitelist", "user_id", user.ID, "user_email", user.Email, "action", log.Action)
 			return false
 		}
 		if user.Status != StatusDisabled {
@@ -2470,6 +2496,8 @@ func defaultContentModerationConfig() *ContentModerationConfig {
 			Models: []string{},
 		},
 		CyberPolicyExcludeFromBanCount: false,
+		ImmediateBanOnHit:              false,
+		AutoBanWhitelistUsers:          []string{},
 	}
 }
 
@@ -2486,6 +2514,7 @@ func cloneContentModerationConfig(cfg *ContentModerationConfig) *ContentModerati
 	clone.GroupIDs = append([]int64(nil), cfg.GroupIDs...)
 	clone.ExcludedAccountIDs = append([]int64(nil), cfg.ExcludedAccountIDs...)
 	clone.BlockedKeywords = append([]string(nil), cfg.BlockedKeywords...)
+	clone.AutoBanWhitelistUsers = append([]string(nil), cfg.AutoBanWhitelistUsers...)
 	clone.Thresholds = cloneFloatMap(cfg.Thresholds)
 	clone.ModelFilter = ContentModerationModelFilter{
 		Type:   cfg.ModelFilter.Type,
@@ -2577,6 +2606,7 @@ func (cfg *ContentModerationConfig) normalize() {
 	cfg.BlockedKeywords = normalizeBlockedKeywords(cfg.BlockedKeywords)
 	cfg.KeywordBlockingMode = normalizeKeywordBlockingMode(cfg.KeywordBlockingMode)
 	cfg.ModelFilter = normalizeContentModerationModelFilter(cfg.ModelFilter)
+	cfg.AutoBanWhitelistUsers = normalizeAutoBanWhitelistUsers(cfg.AutoBanWhitelistUsers)
 }
 
 func (cfg *ContentModerationConfig) includesGroup(groupID *int64) bool {
@@ -2831,6 +2861,8 @@ func (s *ContentModerationService) configView(cfg *ContentModerationConfig) *Con
 		KeywordBlockingMode:            cfg.KeywordBlockingMode,
 		ModelFilter:                    cloneContentModerationModelFilter(cfg.ModelFilter),
 		CyberPolicyExcludeFromBanCount: cfg.CyberPolicyExcludeFromBanCount,
+		ImmediateBanOnHit:              cfg.ImmediateBanOnHit,
+		AutoBanWhitelistUsers:          append([]string(nil), cfg.AutoBanWhitelistUsers...),
 	}
 }
 
@@ -3461,7 +3493,7 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	if logOnly {
 		log.Mode = ContentModerationModeCyberLogOnly
 	}
-	if !logOnly && !cfg.CyberPolicyExcludeFromBanCount {
+	if !logOnly && (cfg.ImmediateBanOnHit || !cfg.CyberPolicyExcludeFromBanCount) {
 		autoBanned = s.applyFlaggedAccountSideEffects(ctx, cfg, log)
 	}
 	log.EmailSent = false
