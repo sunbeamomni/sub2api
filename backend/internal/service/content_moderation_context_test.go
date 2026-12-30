@@ -3,6 +3,8 @@
 package service
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -391,8 +393,24 @@ func TestContentModerationAutoCaptureTrafficContextOnHit(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, view.Found)
 	require.True(t, view.Cached)
+	require.True(t, view.HasFullArchive)
 	require.Equal(t, trafficaudit.ContextStatusReady, view.StatusState)
 	require.Equal(t, "req-auto-88", view.RequestID)
 	require.Len(t, view.Messages, 1)
 	require.Equal(t, "auto captured risk prompt", view.Messages[0].Text)
+
+	// Full ZIP download must succeed from persisted raw archive even after source .jsonl was deleted.
+	filename, zipBytes, err := svc.ExportLogTrafficContextZip(context.Background(), 88)
+	require.NoError(t, err)
+	require.Equal(t, "risk-context-log-88-req-auto-88.zip", filename)
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	require.NoError(t, err)
+	names := make(map[string]bool, len(zr.File))
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	require.True(t, names["report.md"])
+	require.True(t, names["prompts.txt"])
+	require.True(t, names["request.json"])
+	require.True(t, names["record.json"])
 }

@@ -1233,15 +1233,28 @@
                   {{ t('admin.riskControl.fullContextCached') }}
                 </span>
               </div>
-              <button
-                type="button"
-                data-test="full-context-reload-btn"
-                class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
-                :disabled="inputDetailContextLoading"
-                @click="inputDetailRow && loadInputDetailContext(inputDetailRow, true)"
-              >
-                {{ t('admin.riskControl.fullContextReload') }}
-              </button>
+              <div class="flex items-center gap-2">
+                <button
+                  v-if="inputDetailContext?.found"
+                  type="button"
+                  data-test="full-context-download-btn"
+                  class="inline-flex items-center gap-1 rounded-lg border border-primary-200 bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-700 transition-colors hover:bg-primary-100 disabled:opacity-50 dark:border-primary-800/60 dark:bg-primary-900/20 dark:text-primary-300 dark:hover:bg-primary-900/40"
+                  :disabled="inputDetailContextDownloading"
+                  @click="inputDetailRow && downloadInputDetailContext(inputDetailRow)"
+                >
+                  <Icon :name="inputDetailContextDownloading ? 'refresh' : 'download'" size="xs" :class="{ 'animate-spin': inputDetailContextDownloading }" />
+                  <span>{{ inputDetailContextDownloading ? t('admin.riskControl.fullContextDownloading') : t('admin.riskControl.fullContextDownloadBundle') }}</span>
+                </button>
+                <button
+                  type="button"
+                  data-test="full-context-reload-btn"
+                  class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
+                  :disabled="inputDetailContextLoading"
+                  @click="inputDetailRow && loadInputDetailContext(inputDetailRow, true)"
+                >
+                  {{ t('admin.riskControl.fullContextReload') }}
+                </button>
+              </div>
             </div>
 
             <div v-if="inputDetailContextLoading" class="mt-3 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
@@ -2348,6 +2361,7 @@ function inputSummaryText(row: ContentModerationLog): string {
 
 const inputDetailContext = ref<TrafficAuditContextView | null>(null)
 const inputDetailContextLoading = ref(false)
+const inputDetailContextDownloading = ref(false)
 const inputDetailContextError = ref('')
 const inputDetailContextTab = ref<'messages' | 'upstream' | 'raw'>('messages')
 const previewMedia = ref<TrafficAuditContextMedia | null>(null)
@@ -2439,6 +2453,40 @@ async function loadInputDetailContext(row: ContentModerationLog, refresh = false
   }
 
   await fetchOnce(refresh, 0)
+}
+
+async function downloadInputDetailContext(row: ContentModerationLog) {
+  if (inputDetailContextDownloading.value) return
+  if (typeof adminAPI.riskControl.downloadLogContext !== 'function') return
+  inputDetailContextDownloading.value = true
+  try {
+    const { blob, filename } = await adminAPI.riskControl.downloadLogContext(row.id)
+    const url = URL.createObjectURL(blob)
+    try {
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename || `risk-context-log-${row.id}.zip`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  } catch (err: unknown) {
+    let fallback = t('admin.riskControl.fullContextDownloadFailed')
+    const blobData = (err as { response?: { data?: unknown } })?.response?.data
+    if (blobData instanceof Blob) {
+      try {
+        const parsed = JSON.parse(await blobData.text()) as { message?: string }
+        if (parsed?.message) fallback = parsed.message
+      } catch {
+        // ignore non-JSON blob error
+      }
+    }
+    appStore.showError(extractApiErrorMessage(err, fallback))
+  } finally {
+    inputDetailContextDownloading.value = false
+  }
 }
 
 function openInputDetail(row: ContentModerationLog) {

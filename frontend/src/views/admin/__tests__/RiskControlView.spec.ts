@@ -13,6 +13,7 @@ const {
   getStatus,
   listLogs,
   getLogContext,
+  downloadLogContext,
   getGroups,
   getProxies,
   testAPIKeys,
@@ -25,6 +26,7 @@ const {
   getStatus: vi.fn(),
   listLogs: vi.fn(),
   getLogContext: vi.fn(),
+  downloadLogContext: vi.fn(),
   getGroups: vi.fn(),
   getProxies: vi.fn(),
   testAPIKeys: vi.fn(),
@@ -41,6 +43,7 @@ vi.mock('@/api/admin', () => ({
       getStatus,
       listLogs,
       getLogContext,
+      downloadLogContext,
       testAPIKeys,
       deleteFlaggedHash: vi.fn(),
       clearFlaggedHashes: vi.fn(),
@@ -940,6 +943,27 @@ describe('admin RiskControlView', () => {
       expect(wrapper.find('[data-test="full-context-pending"]').exists()).toBe(false)
       expect(wrapper.find('[data-test="full-context-cached-badge"]').exists()).toBe(true)
       expect(wrapper.get('[data-test="full-context-messages"]').text()).toContain('extracted after background poll')
+
+      downloadLogContext.mockResolvedValueOnce({
+        blob: new Blob(['zip-bytes'], { type: 'application/zip' }),
+        filename: 'risk-context-log-99-req-poll-99.zip',
+      })
+      const createObjURL = vi.fn().mockReturnValue('blob:mock-zip')
+      const revokeObjURL = vi.fn()
+      const origCreate = URL.createObjectURL
+      const origRevoke = URL.revokeObjectURL
+      URL.createObjectURL = createObjURL
+      URL.revokeObjectURL = revokeObjURL
+      try {
+        await wrapper.get('[data-test="full-context-download-btn"]').trigger('click')
+        await flushPromises()
+        expect(downloadLogContext).toHaveBeenCalledWith(99)
+        expect(createObjURL).toHaveBeenCalledTimes(1)
+        expect(revokeObjURL).toHaveBeenCalledWith('blob:mock-zip')
+      } finally {
+        URL.createObjectURL = origCreate
+        URL.revokeObjectURL = origRevoke
+      }
 
       await wrapper.get('[data-test="full-context-reload-btn"]').trigger('click')
       await flushPromises()

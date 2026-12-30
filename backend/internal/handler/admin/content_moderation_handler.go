@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -235,6 +236,22 @@ func (h *ContentModerationHandler) GetLogContext(c *gin.Context) {
 		return
 	}
 	response.Success(c, view)
+}
+
+func (h *ContentModerationHandler) DownloadLogContext(c *gin.Context) {
+	id, err := strconv.ParseInt(strings.TrimSpace(c.Param("id")), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid log id")
+		return
+	}
+	filename, data, err := h.service.ExportLogTrafficContextZip(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "application/zip", data)
 }
 
 func (h *ContentModerationHandler) UnbanUser(c *gin.Context) {

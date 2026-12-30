@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"strconv"
@@ -100,6 +101,69 @@ func (s *ContentModerationService) getLogTrafficContextFromDir(ctx context.Conte
 		RequestID:   logRow.RequestID,
 		Message:     "extracting full request context from local traffic audit files in background",
 	}, nil
+}
+
+// ExportLogTrafficContextZip builds a downloadable ZIP evidence bundle
+// (preferring the untruncated raw archive log-<id>.raw.json.zst, with graceful
+// fallback to log-<id>.json.zst). Never blocks to scan multi-GB hourly files.
+func (s *ContentModerationService) ExportLogTrafficContextZip(ctx context.Context, id int64) (string, []byte, error) {
+	return s.exportLogTrafficContextZipFromDir(ctx, id, s.contextAuditDirOverride)
+}
+
+func (s *ContentModerationService) exportLogTrafficContextZipFromDir(ctx context.Context, id int64, auditDir string) (string, []byte, error) {
+	if s == nil || s.repo == nil {
+		return "", nil, infraerrors.ServiceUnavailable("CONTENT_MODERATION_UNAVAILABLE", "Content moderation repository is unavailable")
+	}
+	if id <= 0 {
+		return "", nil, infraerrors.BadRequest("INVALID_LOG_ID", "Invalid moderation log id")
+	}
+	getter, ok := s.repo.(contentModerationLogGetter)
+	if !ok {
+		return "", nil, infraerrors.ServiceUnavailable("CONTENT_MODERATION_UNAVAILABLE", "Moderation log lookup is not supported")
+	}
+	logRow, err := getter.GetLogByID(ctx, id)
+	if err != nil {
+		return "", nil, err
+	}
+	if logRow == nil {
+		return "", nil, infraerrors.NotFound("MODERATION_LOG_NOT_FOUND", "Moderation log not found")
+	}
+
+	resolvedDir, available := trafficaudit.ResolveAuditDir(auditDir)
+	if !available {
+		return "", nil, infraerrors.NotFound("TRAFFIC_AUDIT_UNAVAILABLE", "Traffic audit directory is not configured on this node")
+	}
+
+	var buf bytes.Buffer
+	if rawSaved, hit, loadErr := trafficaudit.LoadSavedRawContextRecord(resolvedDir, id); loadErr != nil {
+		slog.Warn("content_moderation.load_raw_context_failed", "log_id", id, "error", loadErr)
+	} else if hit && rawSaved != nil {
+		if err := trafficaudit.WriteContextZipFromRaw(&buf, id, rawSaved); err != nil {
+			return "", nil, err
+		}
+		reqID := strings.TrimSpace(rawSaved.Record.RequestID)
+		if reqID == "" {
+			reqID = logRow.RequestID
+		}
+		return trafficaudit.BuildContextBundleFilename(id, reqID), buf.Bytes(), nil
+	}
+
+	if viewSaved, hit, loadErr := trafficaudit.LoadSavedContext(resolvedDir, id); loadErr != nil {
+		slog.Warn("content_moderation.load_saved_context_failed", "log_id", id, "error", loadErr)
+	} else if hit && viewSaved != nil && viewSaved.Found {
+		if err := trafficaudit.WriteContextZipFromView(&buf, id, viewSaved); err != nil {
+			return "", nil, err
+		}
+		reqID := strings.TrimSpace(viewSaved.RequestID)
+		if reqID == "" {
+			reqID = logRow.RequestID
+		}
+		return trafficaudit.BuildContextBundleFilename(id, reqID), buf.Bytes(), nil
+	}
+
+	// Not cached yet: trigger non-blocking background extraction so caller never hits 524.
+	s.startBackgroundContextFetch(logRow, resolvedDir, false)
+	return "", nil, infraerrors.Conflict("CONTEXT_NOT_READY", "Full context is being extracted in the background; please retry shortly")
 }
 
 // scheduleTrafficContextCapture triggers an automatic background capture right
@@ -230,7 +294,7 @@ func (s *ContentModerationService) runContextFetchJob(logRow *ContentModerationL
 		}
 
 		lookupCtx, cancel := s.contextFetchCancelCtx(trafficContextBackgroundTimeout)
-		view, err := trafficaudit.LookupContext(lookupCtx, auditDir, query)
+		res, err := trafficaudit.LookupContextWithRecord(lookupCtx, auditDir, query)
 		cancel()
 		<-sem
 
@@ -246,7 +310,18 @@ func (s *ContentModerationService) runContextFetchJob(logRow *ContentModerationL
 			continue
 		}
 
+		var view *trafficaudit.ContextView
+		if res != nil {
+			view = res.View
+		}
 		if view != nil && view.Found {
+			if res.Raw != nil {
+				if rawSaveErr := trafficaudit.SaveRawContextRecord(auditDir, logRow.ID, res.Raw); rawSaveErr != nil {
+					slog.Warn("content_moderation.save_raw_context_failed", "log_id", logRow.ID, "error", rawSaveErr)
+				} else {
+					view.HasFullArchive = true
+				}
+			}
 			if saveErr := trafficaudit.SaveContext(auditDir, logRow.ID, view); saveErr != nil {
 				slog.Warn("content_moderation.save_context_failed", "log_id", logRow.ID, "error", saveErr)
 				s.recordContextFetchMiss(logRow.ID, trafficaudit.ContextStatusFailed, saveErr.Error())

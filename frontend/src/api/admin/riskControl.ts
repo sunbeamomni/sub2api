@@ -313,6 +313,7 @@ export interface TrafficAuditContextView {
   status_state?: 'ready' | 'pending' | 'not_found' | 'failed'
   cached?: boolean
   cached_at?: string
+  has_full_archive?: boolean
   audit_dir?: string
   message?: string
   matched_by?: string
@@ -406,6 +407,22 @@ export async function getLogContext(
   return data
 }
 
+export async function downloadLogContext(
+  logID: number
+): Promise<{ blob: Blob; filename: string }> {
+  const response = await apiClient.get<Blob>(
+    `/admin/risk-control/logs/${logID}/context/download`,
+    { responseType: 'blob' }
+  )
+  let filename = `risk-context-log-${logID}.zip`
+  const disposition = String(response.headers?.['content-disposition'] || '')
+  const match = disposition.match(/filename="?([^";]+)"?/i)
+  if (match && match[1]) {
+    filename = match[1].trim()
+  }
+  return { blob: response.data, filename }
+}
+
 export async function unbanUser(userID: number): Promise<ContentModerationUnbanUserResponse> {
   const { data } = await apiClient.post<ContentModerationUnbanUserResponse>(
     `/admin/risk-control/users/${userID}/unban`
@@ -433,6 +450,7 @@ export const riskControlAPI = {
   testAPIKeys,
   listLogs,
   getLogContext,
+  downloadLogContext,
   unbanUser,
   deleteFlaggedHash,
   clearFlaggedHashes,

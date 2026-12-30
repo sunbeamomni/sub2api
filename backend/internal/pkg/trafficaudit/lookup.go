@@ -70,6 +70,7 @@ type ContextView struct {
 	StatusState        string                `json:"status_state,omitempty"` // "ready" | "pending" | "not_found" | "failed"
 	Cached             bool                  `json:"cached,omitempty"`
 	CachedAt           string                `json:"cached_at,omitempty"`
+	HasFullArchive     bool                  `json:"has_full_archive,omitempty"`
 	AuditDir           string                `json:"audit_dir,omitempty"`
 	Message            string                `json:"message,omitempty"`
 	MatchedBy          string                `json:"matched_by,omitempty"` // "request_id" | "upstream_request_id" | "fuzzy"
@@ -138,41 +139,66 @@ type ContextUpstreamCall struct {
 	ResponseText    string `json:"response_text,omitempty"`
 }
 
+// LookupContextResult holds both the UI-trimmed ContextView and, when a record
+// was matched, the untruncated SavedContextRecord (with deduped base64 blobs
+// already restored) for lossless full-bundle ZIP downloads.
+type LookupContextResult struct {
+	View *ContextView
+	Raw  *SavedContextRecord
+}
+
 // LookupContext searches the exact hourly traffic-audit files matching
 // query.CreatedAt inside auditDir (falling back to CurrentStatus().AuditDir if
 // auditDir is empty) and builds a structured ContextView for the matched record.
 func LookupContext(ctx context.Context, auditDir string, query LookupQuery) (*ContextView, error) {
+	res, err := LookupContextWithRecord(ctx, auditDir, query)
+	if err != nil {
+		return nil, err
+	}
+	return res.View, nil
+}
+
+// LookupContextWithRecord performs the same lookup as LookupContext and also
+// returns the untruncated restored Record so callers can persist it alongside
+// the UI preview snapshot.
+func LookupContextWithRecord(ctx context.Context, auditDir string, query LookupQuery) (*LookupContextResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	auditDir, ok := ResolveAuditDir(auditDir)
 	if !ok {
-		return &ContextView{
-			Available:   false,
-			Found:       false,
-			StatusState: ContextStatusNotFound,
-			Message:     "traffic audit directory is not configured on this node",
+		return &LookupContextResult{
+			View: &ContextView{
+				Available:   false,
+				Found:       false,
+				StatusState: ContextStatusNotFound,
+				Message:     "traffic audit directory is not configured on this node",
+			},
 		}, nil
 	}
 
 	if query.CreatedAt.IsZero() {
-		return &ContextView{
-			Available:   true,
-			AuditDir:    auditDir,
-			Found:       false,
-			StatusState: ContextStatusNotFound,
-			Message:     "missing event timestamp for hourly lookup",
+		return &LookupContextResult{
+			View: &ContextView{
+				Available:   true,
+				AuditDir:    auditDir,
+				Found:       false,
+				StatusState: ContextStatusNotFound,
+				Message:     "missing event timestamp for hourly lookup",
+			},
 		}, nil
 	}
 
 	candidates := findCandidateHourFiles(auditDir, query.CreatedAt)
 	if len(candidates) == 0 {
-		return &ContextView{
-			Available:   true,
-			AuditDir:    auditDir,
-			Found:       false,
-			StatusState: ContextStatusNotFound,
-			Message:     "no local traffic audit file found for this hour (may not be enabled at that time or already archived to S3)",
+		return &LookupContextResult{
+			View: &ContextView{
+				Available:   true,
+				AuditDir:    auditDir,
+				Found:       false,
+				StatusState: ContextStatusNotFound,
+				Message:     "no local traffic audit file found for this hour (may not be enabled at that time or already archived to S3)",
+			},
 		}, nil
 	}
 
@@ -224,12 +250,7 @@ func LookupContext(ctx context.Context, auditDir string, query LookupQuery) (*Co
 				continue
 			}
 			if exactHit != nil {
-				view, err := buildContextView(ctx, auditDir, exactHit.path, exactHit.lineNo, exactHit.matchedBy, &exactHit.rec)
-				if err != nil {
-					return nil, err
-				}
-				view.StatusState = ContextStatusReady
-				return view, nil
+				return buildLookupResult(ctx, auditDir, exactHit.path, exactHit.lineNo, exactHit.matchedBy, &exactHit.rec)
 			}
 		}
 	}
@@ -274,20 +295,17 @@ func LookupContext(ctx context.Context, auditDir string, query LookupQuery) (*Co
 	}
 
 	if bestFuzzy != nil {
-		view, err := buildContextView(ctx, auditDir, bestFuzzy.path, bestFuzzy.lineNo, bestFuzzy.matchedBy, &bestFuzzy.rec)
-		if err != nil {
-			return nil, err
-		}
-		view.StatusState = ContextStatusReady
-		return view, nil
+		return buildLookupResult(ctx, auditDir, bestFuzzy.path, bestFuzzy.lineNo, bestFuzzy.matchedBy, &bestFuzzy.rec)
 	}
 
-	return &ContextView{
-		Available:   true,
-		AuditDir:    auditDir,
-		Found:       false,
-		StatusState: ContextStatusNotFound,
-		Message:     "no matching record found in local hourly traffic audit files",
+	return &LookupContextResult{
+		View: &ContextView{
+			Available:   true,
+			AuditDir:    auditDir,
+			Found:       false,
+			StatusState: ContextStatusNotFound,
+			Message:     "no matching record found in local hourly traffic audit files",
+		},
 	}, nil
 }
 
@@ -641,7 +659,7 @@ func scoreFuzzyMatch(rec *Record, query LookupQuery, errorKeywords, snippets []s
 // Dedup base64 restoration + structured context extraction
 // ---------------------------------------------------------------------------
 
-func buildContextView(ctx context.Context, auditDir, filePath string, lineNo int, matchedBy string, rec *Record) (*ContextView, error) {
+func buildLookupResult(ctx context.Context, auditDir, filePath string, lineNo int, matchedBy string, rec *Record) (*LookupContextResult, error) {
 	needHashes := collectNeededDedupHashes(rec)
 	if len(needHashes) > 0 {
 		blobs, err := collectDedupBlobsFromFile(ctx, filePath, lineNo, needHashes)
@@ -651,12 +669,26 @@ func buildContextView(ctx context.Context, auditDir, filePath string, lineNo int
 		restoreRecordDedupBlobs(rec, blobs)
 	}
 
+	sourceBase := filepath.Base(filePath)
+	view, _ := extractContextFromRecord(auditDir, sourceBase, lineNo, matchedBy, rec, false)
+	view.StatusState = ContextStatusReady
+	raw := &SavedContextRecord{
+		MatchedBy:  matchedBy,
+		SourceFile: sourceBase,
+		LineNumber: lineNo,
+		Record:     *rec,
+	}
+	return &LookupContextResult{View: view, Raw: raw}, nil
+}
+
+func extractContextFromRecord(auditDir, sourceFile string, lineNo int, matchedBy string, rec *Record, unlimited bool) (*ContextView, map[string][]byte) {
 	view := &ContextView{
 		Found:              true,
 		Available:          true,
+		StatusState:        ContextStatusReady,
 		AuditDir:           auditDir,
 		MatchedBy:          matchedBy,
-		SourceFile:         filepath.Base(filePath),
+		SourceFile:         sourceFile,
 		LineNumber:         lineNo,
 		Node:               rec.Node,
 		Time:               rec.Time,
@@ -678,7 +710,13 @@ func buildContextView(ctx context.Context, auditDir, filePath string, lineNo int
 		Status:             rec.Status,
 	}
 
-	extractor := &contextExtractor{view: view}
+	extractor := &contextExtractor{
+		view:      view,
+		unlimited: unlimited,
+	}
+	if unlimited {
+		extractor.rawMedia = make(map[string][]byte)
+	}
 
 	// Pick the primary request body: prefer last upstream call with a request body,
 	// else fall back to client_request.body (for pre-upstream rejections).
@@ -727,14 +765,18 @@ func buildContextView(ctx context.Context, auditDir, filePath string, lineNo int
 		lastRespRaw = respClean
 	}
 	if lastRespRaw != "" {
-		rawTrimmed, cut := trimRunesFlag(lastRespRaw, maxRawResponseRunes)
-		view.RawResponseText = rawTrimmed
-		if cut {
-			view.Truncated = true
+		if unlimited {
+			view.RawResponseText = lastRespRaw
+		} else {
+			rawTrimmed, cut := trimRunesFlag(lastRespRaw, maxRawResponseRunes)
+			view.RawResponseText = rawTrimmed
+			if cut {
+				view.Truncated = true
+			}
 		}
 	}
 
-	return view, nil
+	return view, extractor.rawMedia
 }
 
 func collectNeededDedupHashes(rec *Record) map[string]struct{} {
@@ -855,9 +897,11 @@ func restoreRecordDedupBlobs(rec *Record, blobs map[string]string) {
 
 type contextExtractor struct {
 	view          *ContextView
+	unlimited     bool
 	totalRunes    int
 	previewCount  int
 	mediaByDigest map[string]string
+	rawMedia      map[string][]byte
 }
 
 func (e *contextExtractor) addMessage(role, label, text string, mediaIDs []string) {
@@ -865,29 +909,31 @@ func (e *contextExtractor) addMessage(role, label, text string, mediaIDs []strin
 	if text == "" && len(mediaIDs) == 0 {
 		return
 	}
-	if len(e.view.Messages) >= maxContextMessages {
-		e.view.Truncated = true
-		return
-	}
 	truncated := false
-	if text != "" {
-		var cut bool
-		text, cut = trimRunesFlag(text, maxMessageTextRunes)
-		if cut {
-			truncated = true
-			e.view.Truncated = true
-		}
-		remaining := maxTotalMessageRunes - e.totalRunes
-		if remaining <= 0 {
+	if !e.unlimited {
+		if len(e.view.Messages) >= maxContextMessages {
 			e.view.Truncated = true
 			return
 		}
-		if runeLen := len([]rune(text)); runeLen > remaining {
-			text, _ = trimRunesFlag(text, remaining)
-			truncated = true
-			e.view.Truncated = true
+		if text != "" {
+			var cut bool
+			text, cut = trimRunesFlag(text, maxMessageTextRunes)
+			if cut {
+				truncated = true
+				e.view.Truncated = true
+			}
+			remaining := maxTotalMessageRunes - e.totalRunes
+			if remaining <= 0 {
+				e.view.Truncated = true
+				return
+			}
+			if runeLen := len([]rune(text)); runeLen > remaining {
+				text, _ = trimRunesFlag(text, remaining)
+				truncated = true
+				e.view.Truncated = true
+			}
+			e.totalRunes += len([]rune(text))
 		}
-		e.totalRunes += len([]rune(text))
 	}
 	e.view.Messages = append(e.view.Messages, ContextMessage{
 		Role:      role,
@@ -923,7 +969,12 @@ func (e *contextExtractor) addMedia(role, name, hintMime string, raw []byte) str
 		MimeType:  mimeType,
 		SizeBytes: len(raw),
 	}
-	if strings.HasPrefix(mimeType, "image/") {
+	if e.unlimited {
+		if e.rawMedia == nil {
+			e.rawMedia = make(map[string][]byte)
+		}
+		e.rawMedia[id] = slices.Clone(raw)
+	} else if strings.HasPrefix(mimeType, "image/") {
 		switch {
 		case len(raw) > maxMediaPreviewBytes:
 			item.Omitted = fmt.Sprintf("image exceeds %d MiB preview limit", maxMediaPreviewBytes>>20)
@@ -962,10 +1013,14 @@ func (e *contextExtractor) extractRequest(headers map[string]string, body *Body)
 
 	var parsed any
 	if err := json.Unmarshal([]byte(body.Text), &parsed); err != nil {
-		raw, cut := trimRunesFlag(body.Text, maxRawRequestRunes)
-		e.view.RawRequestJSON = raw
-		if cut {
-			e.view.Truncated = true
+		if e.unlimited {
+			e.view.RawRequestJSON = body.Text
+		} else {
+			raw, cut := trimRunesFlag(body.Text, maxRawRequestRunes)
+			e.view.RawRequestJSON = raw
+			if cut {
+				e.view.Truncated = true
+			}
 		}
 		return
 	}
@@ -975,10 +1030,14 @@ func (e *contextExtractor) extractRequest(headers map[string]string, body *Body)
 		e.extractStructuredRequestMessages(root)
 	}
 	if pretty, err := json.MarshalIndent(sanitized, "", "  "); err == nil {
-		raw, cut := trimRunesFlag(string(pretty), maxRawRequestRunes)
-		e.view.RawRequestJSON = raw
-		if cut {
-			e.view.Truncated = true
+		if e.unlimited {
+			e.view.RawRequestJSON = string(pretty)
+		} else {
+			raw, cut := trimRunesFlag(string(pretty), maxRawRequestRunes)
+			e.view.RawRequestJSON = raw
+			if cut {
+				e.view.Truncated = true
+			}
 		}
 	}
 }
@@ -1319,15 +1378,23 @@ func (e *contextExtractor) extractResponse(headers map[string]string, body *Body
 		pretty := string(prettyBytes)
 		summary := summarizeResponseJSON(sanitized)
 		if summary == "" {
-			summary, _ = trimRunesFlag(pretty, 8000)
+			if e.unlimited {
+				summary = pretty
+			} else {
+				summary, _ = trimRunesFlag(pretty, 8000)
+			}
 		}
 		return pretty, summary
 	}
 
 	// SSE stream: reconstruct readable assistant output / error.
-	summary := reconstructSSEResponse(body.Text)
+	summary := reconstructSSEResponse(body.Text, e.unlimited)
 	if summary == "" {
-		summary, _ = trimRunesFlag(body.Text, 8000)
+		if e.unlimited {
+			summary = body.Text
+		} else {
+			summary, _ = trimRunesFlag(body.Text, 8000)
+		}
 	}
 	return body.Text, summary
 }
@@ -1381,7 +1448,7 @@ func summarizeResponseJSON(parsed any) string {
 	return ""
 }
 
-func reconstructSSEResponse(sse string) string {
+func reconstructSSEResponse(sse string, unlimited bool) string {
 	var deltas strings.Builder
 	var thinking strings.Builder
 	var sseErrors []string
@@ -1449,7 +1516,9 @@ func reconstructSSEResponse(sse string) string {
 		sections = append(sections, "[SSE Error]\n"+strings.Join(sseErrors, "\n"))
 	}
 	out := strings.Join(sections, "\n\n")
-	out, _ = trimRunesFlag(out, 16000)
+	if !unlimited {
+		out, _ = trimRunesFlag(out, 16000)
+	}
 	return out
 }
 
