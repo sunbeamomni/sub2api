@@ -1225,12 +1225,20 @@
                 >
                   {{ inputDetailContext.matched_by }}
                 </span>
+                <span
+                  v-if="inputDetailContext?.found && inputDetailContext.cached"
+                  data-test="full-context-cached-badge"
+                  class="rounded bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700 dark:bg-sky-900/30 dark:text-sky-300"
+                >
+                  {{ t('admin.riskControl.fullContextCached') }}
+                </span>
               </div>
               <button
                 type="button"
+                data-test="full-context-reload-btn"
                 class="rounded-lg border border-gray-200 px-2.5 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700"
                 :disabled="inputDetailContextLoading"
-                @click="inputDetailRow && loadInputDetailContext(inputDetailRow)"
+                @click="inputDetailRow && loadInputDetailContext(inputDetailRow, true)"
               >
                 {{ t('admin.riskControl.fullContextReload') }}
               </button>
@@ -1239,6 +1247,15 @@
             <div v-if="inputDetailContextLoading" class="mt-3 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
               <Icon name="refresh" size="xs" class="animate-spin" />
               <span>{{ t('admin.riskControl.fullContextLoading') }}</span>
+            </div>
+
+            <div
+              v-else-if="inputDetailContext?.status_state === 'pending'"
+              data-test="full-context-pending"
+              class="mt-3 flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50/70 p-3 text-xs text-sky-800 dark:border-sky-900/50 dark:bg-sky-900/20 dark:text-sky-200"
+            >
+              <Icon name="refresh" size="xs" class="flex-shrink-0 animate-spin" />
+              <span>{{ t('admin.riskControl.fullContextPending') }}</span>
             </div>
 
             <div v-else-if="inputDetailContextError" class="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-300">
@@ -2335,6 +2352,16 @@ const inputDetailContextError = ref('')
 const inputDetailContextTab = ref<'messages' | 'upstream' | 'raw'>('messages')
 const previewMedia = ref<TrafficAuditContextMedia | null>(null)
 let inputDetailContextSeq = 0
+let inputDetailContextPollTimer: number | null = null
+const INPUT_DETAIL_CONTEXT_POLL_MS = 2500
+const INPUT_DETAIL_CONTEXT_MAX_POLLS = 72
+
+function clearInputDetailContextPollTimer() {
+  if (inputDetailContextPollTimer !== null) {
+    window.clearTimeout(inputDetailContextPollTimer)
+    inputDetailContextPollTimer = null
+  }
+}
 
 const resolvedDetailRequestID = computed(() => {
   return (
@@ -2370,27 +2397,48 @@ const s3FallbackCommand = computed(() => {
   return parts.join(' ')
 })
 
-async function loadInputDetailContext(row: ContentModerationLog) {
+async function loadInputDetailContext(row: ContentModerationLog, refresh = false) {
+  clearInputDetailContextPollTimer()
   const seq = ++inputDetailContextSeq
   inputDetailContextLoading.value = true
   inputDetailContextError.value = ''
   inputDetailContext.value = null
   inputDetailContextTab.value = 'messages'
-  try {
-    if (typeof adminAPI.riskControl.getLogContext !== 'function') {
-      return
-    }
-    const view = await adminAPI.riskControl.getLogContext(row.id)
-    if (seq !== inputDetailContextSeq) return
-    inputDetailContext.value = view
-  } catch (err: unknown) {
-    if (seq !== inputDetailContextSeq) return
-    inputDetailContextError.value = extractApiErrorMessage(err, t('admin.riskControl.fullContextLoadFailed'))
-  } finally {
-    if (seq === inputDetailContextSeq) {
+
+  const fetchOnce = async (forceRefresh: boolean, pollAttempt: number) => {
+    try {
+      if (typeof adminAPI.riskControl.getLogContext !== 'function') {
+        return
+      }
+      const view = forceRefresh
+        ? await adminAPI.riskControl.getLogContext(row.id, { refresh: true })
+        : await adminAPI.riskControl.getLogContext(row.id)
+      if (seq !== inputDetailContextSeq) return
+      inputDetailContext.value = view
       inputDetailContextLoading.value = false
+
+      if (view.status_state === 'pending') {
+        if (pollAttempt < INPUT_DETAIL_CONTEXT_MAX_POLLS) {
+          inputDetailContextPollTimer = window.setTimeout(() => {
+            inputDetailContextPollTimer = null
+            if (seq === inputDetailContextSeq) {
+              void fetchOnce(false, pollAttempt + 1)
+            }
+          }, INPUT_DETAIL_CONTEXT_POLL_MS)
+        } else {
+          inputDetailContextError.value = t('admin.riskControl.fullContextLoadFailed')
+        }
+      } else if (view.status_state === 'failed') {
+        inputDetailContextError.value = view.message || t('admin.riskControl.fullContextLoadFailed')
+      }
+    } catch (err: unknown) {
+      if (seq !== inputDetailContextSeq) return
+      inputDetailContextLoading.value = false
+      inputDetailContextError.value = extractApiErrorMessage(err, t('admin.riskControl.fullContextLoadFailed'))
     }
   }
+
+  await fetchOnce(refresh, 0)
 }
 
 function openInputDetail(row: ContentModerationLog) {
@@ -2400,6 +2448,7 @@ function openInputDetail(row: ContentModerationLog) {
 }
 
 function closeInputDetail() {
+  clearInputDetailContextPollTimer()
   inputDetailContextSeq++
   inputDetailRow.value = null
   inputDetailContext.value = null
@@ -2952,6 +3001,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  clearInputDetailContextPollTimer()
   if (statusTimer !== null) {
     window.clearInterval(statusTimer)
     statusTimer = null

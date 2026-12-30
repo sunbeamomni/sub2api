@@ -310,6 +310,9 @@ export interface TrafficAuditContextUpstreamCall {
 export interface TrafficAuditContextView {
   found: boolean
   available: boolean
+  status_state?: 'ready' | 'pending' | 'not_found' | 'failed'
+  cached?: boolean
+  cached_at?: string
   audit_dir?: string
   message?: string
   matched_by?: string
@@ -391,8 +394,15 @@ export async function listLogs(
   return data
 }
 
-export async function getLogContext(logID: number): Promise<TrafficAuditContextView> {
-  const { data } = await apiClient.get<TrafficAuditContextView>(`/admin/risk-control/logs/${logID}/context`)
+export async function getLogContext(
+  logID: number,
+  options?: { refresh?: boolean }
+): Promise<TrafficAuditContextView> {
+  const config = options?.refresh ? { params: { refresh: true } } : undefined
+  const { data } = await apiClient.get<TrafficAuditContextView>(
+    `/admin/risk-control/logs/${logID}/context`,
+    config
+  )
   return data
 }
 

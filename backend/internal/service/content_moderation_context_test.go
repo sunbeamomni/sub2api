@@ -4,6 +4,8 @@ package service
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,7 +15,26 @@ import (
 
 type contextLookupTestRepo struct {
 	contentModerationTestRepo
-	byID map[int64]*ContentModerationLog
+	byID   map[int64]*ContentModerationLog
+	nextID int64
+}
+
+func (r *contextLookupTestRepo) CreateLog(ctx context.Context, log *ContentModerationLog) error {
+	if log != nil && log.ID == 0 {
+		r.nextID++
+		log.ID = r.nextID
+	}
+	if err := r.contentModerationTestRepo.CreateLog(ctx, log); err != nil {
+		return err
+	}
+	if log != nil {
+		if r.byID == nil {
+			r.byID = make(map[int64]*ContentModerationLog)
+		}
+		cp := *log
+		r.byID[log.ID] = &cp
+	}
+	return nil
 }
 
 func (r *contextLookupTestRepo) GetLogByID(_ context.Context, id int64) (*ContentModerationLog, error) {
@@ -32,7 +53,8 @@ func TestContentModerationImmediateBanAndWhitelistConfig(t *testing.T) {
 	settingRepo := &contentModerationTestSettingRepo{values: map[string]string{
 		SettingKeyRiskControlEnabled: "true",
 	}}
-	svc := NewContentModerationService(settingRepo, &contentModerationTestRepo{}, nil, nil, nil, nil, nil, nil)
+	svc := NewContentModerationService(settingRepo, nil, nil, nil, nil, nil, nil, nil)
+	defer svc.Stop()
 
 	// Default must be OFF and empty whitelist.
 	initial, err := svc.GetConfig(context.Background())
@@ -265,17 +287,112 @@ func TestContentModerationGetLogTrafficContext(t *testing.T) {
 		},
 	}
 	svc := NewContentModerationService(nil, repo, nil, nil, nil, nil, nil, nil)
+	defer svc.Stop()
 
-	view, err := svc.getLogTrafficContextFromDir(context.Background(), 77, auditDir)
+	// First call on uncached historical log returns pending immediately (non-blocking, zero 524).
+	first, err := svc.getLogTrafficContextFromDir(context.Background(), 77, auditDir, false)
 	require.NoError(t, err)
-	require.True(t, view.Found)
-	require.Equal(t, "request_id", view.MatchedBy)
-	require.Equal(t, "req-ctx-123", view.RequestID)
-	require.Len(t, view.Messages, 2)
-	require.Equal(t, "instructions", view.Messages[0].Role)
-	require.Equal(t, "Full multi-turn context prompt", view.Messages[1].Text)
+	require.False(t, first.Found)
+	require.Equal(t, trafficaudit.ContextStatusPending, first.StatusState)
+
+	// Background worker extracts & persists snapshot; subsequent call returns cached snapshot.
+	var ready *trafficaudit.ContextView
+	require.Eventually(t, func() bool {
+		v, callErr := svc.getLogTrafficContextFromDir(context.Background(), 77, auditDir, false)
+		if callErr != nil || v == nil || !v.Found {
+			return false
+		}
+		ready = v
+		return true
+	}, 5*time.Second, 20*time.Millisecond)
+	require.True(t, ready.Cached)
+	require.Equal(t, trafficaudit.ContextStatusReady, ready.StatusState)
+	require.Equal(t, "request_id", ready.MatchedBy)
+	require.Equal(t, "req-ctx-123", ready.RequestID)
+	require.Len(t, ready.Messages, 2)
+	require.Equal(t, "instructions", ready.Messages[0].Role)
+	require.Equal(t, "Full multi-turn context prompt", ready.Messages[1].Text)
+
+	// Delete the original hourly .jsonl file (simulating log-backup S3 archival + local prune):
+	// the persisted risk-context snapshot must still serve instantly!
+	matches, globErr := filepath.Glob(filepath.Join(auditDir, "traffic-audit-*.jsonl"))
+	require.NoError(t, globErr)
+	require.NotEmpty(t, matches)
+	for _, m := range matches {
+		require.NoError(t, os.Remove(m))
+	}
+
+	afterPrune, err := svc.getLogTrafficContextFromDir(context.Background(), 77, auditDir, false)
+	require.NoError(t, err)
+	require.True(t, afterPrune.Found)
+	require.True(t, afterPrune.Cached)
+	require.Equal(t, "req-ctx-123", afterPrune.RequestID)
 
 	// Missing log ID returns 404 error.
-	_, err = svc.getLogTrafficContextFromDir(context.Background(), 999, auditDir)
+	_, err = svc.getLogTrafficContextFromDir(context.Background(), 999, auditDir, false)
 	require.Error(t, err)
+}
+
+func TestContentModerationAutoCaptureTrafficContextOnHit(t *testing.T) {
+	auditDir := t.TempDir()
+	baseTime := time.Date(2026, 12, 30, 10, 30, 0, 0, time.Local)
+	writer := trafficaudit.NewWriter(auditDir, "node-a", func() time.Time { return baseTime }, nil)
+	reqBody := `{"input":"auto captured risk prompt"}`
+	require.NoError(t, writer.WriteRecord(&trafficaudit.Record{
+		Time:      baseTime.Format(time.RFC3339Nano),
+		Node:      "node-a",
+		RequestID: "req-auto-88",
+		UserEmail: "auto@example.com",
+		Method:    "POST",
+		Path:      "/v1/responses",
+		Model:     "gpt-6.2-sol",
+		Status:    403,
+		UpstreamCalls: []trafficaudit.UpstreamRecord{
+			{
+				Attempt:        1,
+				RequestHeaders: map[string]string{"Content-Type": "application/json"},
+				RequestBody:    &trafficaudit.Body{Size: len(reqBody), Text: reqBody},
+				Status:         403,
+				ResponseBody:   &trafficaudit.Body{Size: 16, Text: `{"error":"deny"}`},
+			},
+		},
+	}))
+	writer.Close()
+
+	repo := &contextLookupTestRepo{nextID: 87}
+	svc := NewContentModerationService(nil, repo, nil, nil, nil, nil, nil, nil)
+	defer svc.Stop()
+	zeroDelay := time.Duration(0)
+	svc.contextAuditDirOverride = auditDir
+	svc.contextAutoDelayOverride = &zeroDelay
+
+	// Persisting a flagged log automatically captures and saves context in the background.
+	logRow := newContentModerationFlaggedLog(601)
+	logRow.RequestID = "req-auto-88"
+	logRow.UserEmail = "auto@example.com"
+	logRow.CreatedAt = baseTime
+	svc.persistContentModerationLog(context.Background(), defaultContentModerationConfig(), logRow, "", false, false)
+	require.Equal(t, int64(88), logRow.ID)
+
+	// Wait for auto-capture snapshot file to land on disk without ever calling GetLogTrafficContext.
+	require.Eventually(t, func() bool {
+		v, ok, err := trafficaudit.LoadSavedContext(auditDir, 88)
+		return err == nil && ok && v != nil && v.Found
+	}, 5*time.Second, 20*time.Millisecond)
+
+	// Remove source hourly file and verify first UI call gets instant cached hit.
+	matches, err := filepath.Glob(filepath.Join(auditDir, "traffic-audit-*.jsonl"))
+	require.NoError(t, err)
+	for _, m := range matches {
+		require.NoError(t, os.Remove(m))
+	}
+
+	view, err := svc.GetLogTrafficContext(context.Background(), 88, false)
+	require.NoError(t, err)
+	require.True(t, view.Found)
+	require.True(t, view.Cached)
+	require.Equal(t, trafficaudit.ContextStatusReady, view.StatusState)
+	require.Equal(t, "req-auto-88", view.RequestID)
+	require.Len(t, view.Messages, 1)
+	require.Equal(t, "auto captured risk prompt", view.Messages[0].Text)
 }

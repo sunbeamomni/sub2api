@@ -762,6 +762,8 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 	if err := s.repo.CreateLog(ctx, log); err != nil {
 		logPersisted = false
 		slog.Warn("content_moderation.openai_safety_create_log_failed", "user_id", in.UserID, "endpoint", in.Endpoint, "error", err)
+	} else {
+		s.scheduleTrafficContextCapture(log)
 	}
 	emailSent := false
 	if !logOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {

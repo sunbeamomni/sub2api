@@ -22,6 +22,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/trafficaudit"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -565,6 +566,13 @@ type ContentModerationService struct {
 	cleanCache               atomic.Pointer[moderationCleanCache]
 	cleanCacheTTL            time.Duration
 	inflightSync             singleflight.Group
+	contextFetchMu           sync.Mutex
+	contextFetchInFlight     map[int64]struct{}
+	contextFetchRecentMiss   map[int64]contextFetchMissEntry
+	contextFetchSem          chan struct{}
+	contextFetchWg           sync.WaitGroup
+	contextAuditDirOverride  string
+	contextAutoDelayOverride *time.Duration
 	// stopCh is closed by Stop; workers tracks the goroutines started by
 	// NewContentModerationService so Stop can wait for them to exit.
 	stopCh   chan struct{}
@@ -668,6 +676,7 @@ func (s *ContentModerationService) Stop() {
 		s.stopOnce.Do(func() { close(s.stopCh) })
 		s.workers.Wait()
 	}
+	s.contextFetchWg.Wait()
 	s.waitRuntimeRefresh()
 }
 
@@ -1799,6 +1808,11 @@ func (s *ContentModerationService) runCleanupOnce() {
 	if result == nil {
 		return
 	}
+	if removed, cleanErr := trafficaudit.CleanupSavedContexts(s.contextAuditDirOverride, hitBefore); cleanErr != nil {
+		slog.Warn("content_moderation.cleanup_saved_contexts_failed", "error", cleanErr)
+	} else if removed > 0 {
+		slog.Info("content_moderation.cleanup_saved_contexts", "removed", removed)
+	}
 	s.lastCleanupUnix.Store(result.FinishedAt.Unix())
 	s.lastCleanupDeletedHit.Store(result.DeletedHit)
 	s.lastCleanupDeletedNonHit.Store(result.DeletedNonHit)
@@ -2284,6 +2298,7 @@ func (s *ContentModerationService) persistContentModerationLog(ctx context.Conte
 			slog.Warn("content_moderation.create_log_failed", "user_id", contentModerationEmailUserID(log), "endpoint", log.Endpoint, "action", log.Action, "error", err)
 			return
 		}
+		s.scheduleTrafficContextCapture(log)
 	}
 }
 
@@ -3501,6 +3516,8 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	if err := s.repo.CreateLog(ctx, log); err != nil {
 		logPersisted = false
 		slog.Warn("content_moderation.cyber_create_log_failed", "user_id", in.UserID, "error", err)
+	} else {
+		s.scheduleTrafficContextCapture(log)
 	}
 	emailSent := false
 	if !logOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {

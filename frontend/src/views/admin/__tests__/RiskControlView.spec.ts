@@ -845,4 +845,109 @@ describe('admin RiskControlView', () => {
     )
     wrapper.unmount()
   })
+
+  it('polls pending background context extraction until ready and passes refresh=true on reload', async () => {
+    vi.useFakeTimers()
+    try {
+      listLogs.mockResolvedValue({
+        items: [
+          {
+            id: 99,
+            request_id: 'req-poll-99',
+            user_id: 7,
+            user_email: 'poll@example.com',
+            api_key_id: 1,
+            api_key_name: 'k',
+            group_id: 1,
+            group_name: 'g',
+            endpoint: '/v1/responses',
+            provider: 'openai',
+            model: 'gpt-6.2-sol',
+            mode: 'pre_block',
+            action: 'cyber_policy',
+            flagged: true,
+            highest_category: 'cyber_policy',
+            highest_score: 1,
+            matched_keyword: '',
+            category_scores: {},
+            threshold_snapshot: {},
+            input_excerpt: 'pending prompt',
+            upstream_latency_ms: null,
+            error: 'cyber_policy',
+            violation_count: 1,
+            auto_banned: false,
+            email_sent: false,
+            user_status: 'active',
+            queue_delay_ms: null,
+            created_at: '2026-12-30T10:30:00Z',
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+      })
+
+      getLogContext
+        .mockResolvedValueOnce({
+          found: false,
+          available: true,
+          status_state: 'pending',
+          request_id: 'req-poll-99',
+        })
+        .mockResolvedValueOnce({
+          found: true,
+          available: true,
+          status_state: 'ready',
+          cached: true,
+          matched_by: 'request_id',
+          request_id: 'req-poll-99',
+          messages: [{ role: 'user', text: 'extracted after background poll' }],
+        })
+        .mockResolvedValueOnce({
+          found: false,
+          available: true,
+          status_state: 'pending',
+          request_id: 'req-poll-99',
+        })
+
+      const wrapper = mount(RiskControlView, {
+        global: {
+          stubs: {
+            AppLayout: AppLayoutStub,
+            BaseDialog: BaseDialogStub,
+            Icon: true,
+            Select: true,
+            Toggle: true,
+            Pagination: true,
+            ModelWhitelistSelector: ModelWhitelistSelectorStub,
+            ProxySelector: true,
+          },
+        },
+      })
+
+      await flushPromises()
+      const trigger = wrapper.findAll('button').find((b) => b.text().includes('pending prompt'))
+      expect(trigger).toBeTruthy()
+      await trigger!.trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('[data-test="full-context-pending"]').exists()).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(2500)
+      await flushPromises()
+
+      expect(wrapper.find('[data-test="full-context-pending"]').exists()).toBe(false)
+      expect(wrapper.find('[data-test="full-context-cached-badge"]').exists()).toBe(true)
+      expect(wrapper.get('[data-test="full-context-messages"]').text()).toContain('extracted after background poll')
+
+      await wrapper.get('[data-test="full-context-reload-btn"]').trigger('click')
+      await flushPromises()
+      expect(getLogContext).toHaveBeenLastCalledWith(99, { refresh: true })
+
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

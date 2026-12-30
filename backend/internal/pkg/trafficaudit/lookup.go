@@ -25,6 +25,11 @@ import (
 )
 
 const (
+	ContextStatusReady    = "ready"
+	ContextStatusPending  = "pending"
+	ContextStatusNotFound = "not_found"
+	ContextStatusFailed   = "failed"
+
 	maxContextMessages    = 200
 	maxMessageTextRunes   = 32_000
 	maxTotalMessageRunes  = 256_000
@@ -62,6 +67,9 @@ type LookupQuery struct {
 type ContextView struct {
 	Found              bool                  `json:"found"`
 	Available          bool                  `json:"available"`
+	StatusState        string                `json:"status_state,omitempty"` // "ready" | "pending" | "not_found" | "failed"
+	Cached             bool                  `json:"cached,omitempty"`
+	CachedAt           string                `json:"cached_at,omitempty"`
 	AuditDir           string                `json:"audit_dir,omitempty"`
 	Message            string                `json:"message,omitempty"`
 	MatchedBy          string                `json:"matched_by,omitempty"` // "request_id" | "upstream_request_id" | "fuzzy"
@@ -137,35 +145,34 @@ func LookupContext(ctx context.Context, auditDir string, query LookupQuery) (*Co
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	auditDir = strings.TrimSpace(auditDir)
-	if auditDir == "" {
-		status := CurrentStatus()
-		if !status.Available || strings.TrimSpace(status.AuditDir) == "" {
-			return &ContextView{
-				Available: false,
-				Found:     false,
-				Message:   "traffic audit directory is not configured on this node",
-			}, nil
-		}
-		auditDir = status.AuditDir
+	auditDir, ok := ResolveAuditDir(auditDir)
+	if !ok {
+		return &ContextView{
+			Available:   false,
+			Found:       false,
+			StatusState: ContextStatusNotFound,
+			Message:     "traffic audit directory is not configured on this node",
+		}, nil
 	}
 
 	if query.CreatedAt.IsZero() {
 		return &ContextView{
-			Available: true,
-			AuditDir:  auditDir,
-			Found:     false,
-			Message:   "missing event timestamp for hourly lookup",
+			Available:   true,
+			AuditDir:    auditDir,
+			Found:       false,
+			StatusState: ContextStatusNotFound,
+			Message:     "missing event timestamp for hourly lookup",
 		}, nil
 	}
 
 	candidates := findCandidateHourFiles(auditDir, query.CreatedAt)
 	if len(candidates) == 0 {
 		return &ContextView{
-			Available: true,
-			AuditDir:  auditDir,
-			Found:     false,
-			Message:   "no local traffic audit file found for this hour (may not be enabled at that time or already archived to S3)",
+			Available:   true,
+			AuditDir:    auditDir,
+			Found:       false,
+			StatusState: ContextStatusNotFound,
+			Message:     "no local traffic audit file found for this hour (may not be enabled at that time or already archived to S3)",
 		}, nil
 	}
 
@@ -182,32 +189,58 @@ func LookupContext(ctx context.Context, auditDir string, query LookupQuery) (*Co
 		delta     time.Duration
 	}
 
-	var bestFuzzy *candidateHit
+	// Pass 1: fast byte-level exact ID scan (zero JSON unmarshalling for non-matching lines).
+	if len(exactIDs) > 0 {
+		exactNeedles := make([][]byte, len(exactIDs))
+		for i, id := range exactIDs {
+			exactNeedles[i] = []byte(id.value)
+		}
+		for _, path := range candidates {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var exactHit *candidateHit
+			err := scanAuditFileLines(ctx, path, func(lineNo int, line []byte) (bool, error) {
+				for i, id := range exactIDs {
+					if bytes.Contains(line, exactNeedles[i]) {
+						var rec Record
+						if json.Unmarshal(line, &rec) == nil && recordMatchesExactID(&rec, id.value) {
+							exactHit = &candidateHit{
+								path:      path,
+								lineNo:    lineNo,
+								rec:       rec,
+								matchedBy: id.kind,
+							}
+							return false, nil
+						}
+					}
+				}
+				return true, nil
+			})
+			if err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return nil, err
+				}
+				continue
+			}
+			if exactHit != nil {
+				view, err := buildContextView(ctx, auditDir, exactHit.path, exactHit.lineNo, exactHit.matchedBy, &exactHit.rec)
+				if err != nil {
+					return nil, err
+				}
+				view.StatusState = ContextStatusReady
+				return view, nil
+			}
+		}
+	}
 
+	// Pass 2: fuzzy fallback within the same hour (for historical records without request_id).
+	var bestFuzzy *candidateHit
 	for _, path := range candidates {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-
-		var exactHit *candidateHit
 		err := scanAuditFileLines(ctx, path, func(lineNo int, line []byte) (bool, error) {
-			// Tier 1: exact request_id / upstream_request_id match.
-			for _, id := range exactIDs {
-				if bytes.Contains(line, []byte(id.value)) {
-					var rec Record
-					if json.Unmarshal(line, &rec) == nil && recordMatchesExactID(&rec, id.value) {
-						exactHit = &candidateHit{
-							path:      path,
-							lineNo:    lineNo,
-							rec:       rec,
-							matchedBy: id.kind,
-						}
-						return false, nil
-					}
-				}
-			}
-
-			// Tier 2: fuzzy fallback within the same hour (for historical records without request_id).
 			if !lineMatchesFuzzyPrefilter(line, query, errorKeywords, snippets) {
 				return true, nil
 			}
@@ -238,20 +271,23 @@ func LookupContext(ctx context.Context, auditDir string, query LookupQuery) (*Co
 			}
 			continue
 		}
-		if exactHit != nil {
-			return buildContextView(ctx, auditDir, exactHit.path, exactHit.lineNo, exactHit.matchedBy, &exactHit.rec)
-		}
 	}
 
 	if bestFuzzy != nil {
-		return buildContextView(ctx, auditDir, bestFuzzy.path, bestFuzzy.lineNo, bestFuzzy.matchedBy, &bestFuzzy.rec)
+		view, err := buildContextView(ctx, auditDir, bestFuzzy.path, bestFuzzy.lineNo, bestFuzzy.matchedBy, &bestFuzzy.rec)
+		if err != nil {
+			return nil, err
+		}
+		view.StatusState = ContextStatusReady
+		return view, nil
 	}
 
 	return &ContextView{
-		Available: true,
-		AuditDir:  auditDir,
-		Found:     false,
-		Message:   "no matching record found in local hourly traffic audit files",
+		Available:   true,
+		AuditDir:    auditDir,
+		Found:       false,
+		StatusState: ContextStatusNotFound,
+		Message:     "no matching record found in local hourly traffic audit files",
 	}, nil
 }
 

@@ -223,7 +223,13 @@ func (h *ContentModerationHandler) GetLogContext(c *gin.Context) {
 		response.BadRequest(c, "Invalid log id")
 		return
 	}
-	view, err := h.service.GetLogTrafficContext(c.Request.Context(), id)
+	refresh := false
+	if raw := strings.TrimSpace(c.Query("refresh")); raw != "" {
+		if parsed, parseErr := strconv.ParseBool(raw); parseErr == nil {
+			refresh = parsed
+		}
+	}
+	view, err := h.service.GetLogTrafficContext(c.Request.Context(), id, refresh)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

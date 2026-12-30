@@ -164,6 +164,8 @@ func (s *ContentModerationService) RecordImageSafetyEvent(ctx context.Context, i
 	if err := s.repo.CreateLog(ctx, log); err != nil {
 		logPersisted = false
 		slog.Warn("content_moderation.image_safety_create_log_failed", "user_id", in.UserID, "endpoint", in.Endpoint, "error", err)
+	} else {
+		s.scheduleTrafficContextCapture(log)
 	}
 	if autoBanned && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
 		if err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
